@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "synthetic-data-generator"
+version = "0.1.0"
+description = "Domain-agnostic synthetic dataset generator: structural generation (Faker + statistical rules), LLM-based free text (multi-provider), and quality curation."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.0",
+    "faker",
+    "numpy",
+    "scipy",
+    "litellm",
+    "typer",
+    "fastapi",
+    "uvicorn",
+    "pandas",
+    "pyarrow",
+    "datasets",
+    "sqlalchemy",
+    "sentence-transformers",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+    "black",
+    "build",
+]
+
+[project.scripts]
+sdg = "sdg.interfaces.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sdg"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.black]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

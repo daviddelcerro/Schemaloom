@@ -1,0 +1,385 @@
+"""Tests for the semantic (LLM) generation layer.
+
+Every LLM call is mocked: no network access and no API keys are ever involved.
+Coroutines are driven with ``asyncio.run`` (the project does not depend on a pytest
+asyncio plugin).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from sdg.generators.llm import (
+    FieldGenerationError,
+    LiteLLMProvider,
+    LLMGenerationConfig,
+    ProviderSpec,
+    SemanticGenerator,
+)
+from sdg.generators.structural import StructuralGenerator
+from sdg.schema import load_schema_from_dict
+
+
+# ---------------------------------------------------------------------------
+# Test doubles
+# ---------------------------------------------------------------------------
+
+
+class EchoProvider:
+    """A provider that returns the prompt it received (proves interpolation/order)."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.calls.append({"prompt": prompt, "model": model, **kwargs})
+        return prompt
+
+
+class ConcurrencyProbeProvider:
+    """Tracks the maximum number of concurrently in-flight calls."""
+
+    def __init__(self, hold_seconds: float = 0.02) -> None:
+        self._hold = hold_seconds
+        self._in_flight = 0
+        self.max_in_flight = 0
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self._in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self._in_flight)
+        try:
+            await asyncio.sleep(self._hold)
+        finally:
+            self._in_flight -= 1
+        return "ok"
+
+
+class FlakyProvider:
+    """Fails the first ``fail_times`` calls, then succeeds."""
+
+    def __init__(self, fail_times: int) -> None:
+        self._fail_times = fail_times
+        self.call_count = 0
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.call_count += 1
+        if self.call_count <= self._fail_times:
+            raise RuntimeError(f"transient failure {self.call_count}")
+        return "recovered"
+
+
+class ProviderRoutingStub:
+    """Fails for one provider name, succeeds for another (drives fallback)."""
+
+    def __init__(self, failing_provider: str) -> None:
+        self._failing = failing_provider
+        self.calls: list[str] = []
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        provider = kwargs["provider"]
+        self.calls.append(provider)
+        if provider == self._failing:
+            raise RuntimeError(f"{provider} is down")
+        return "from-fallback"
+
+
+class AlwaysFailsProvider:
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        raise RuntimeError("hard failure")
+
+
+# ---------------------------------------------------------------------------
+# Schema/data helpers
+# ---------------------------------------------------------------------------
+
+
+def _ordered_llm_schema(count: int = 4) -> dict:
+    """Single entity with two llm fields, the second referencing the first."""
+    return {
+        "name": "profiles",
+        "seed": 3,
+        "entities": {
+            "person": {
+                "count": count,
+                "fields": {
+                    "full_name": {"generation_type": "faker", "provider": "name"},
+                    "bio": {
+                        "generation_type": "llm",
+                        "prompt": "Bio for {full_name}.",
+                        "context": ["full_name"],
+                    },
+                    "summary": {
+                        "generation_type": "llm",
+                        "prompt": "Summary using [{bio}] and {full_name}.",
+                        "context": ["bio", "full_name"],
+                    },
+                },
+            }
+        },
+    }
+
+
+def _relational_schema(person_count: int = 4, message_count: int = 6) -> dict:
+    """Two entities: a message whose note references its sender's name."""
+    return {
+        "name": "messages",
+        "seed": 11,
+        "entities": {
+            "person": {
+                "count": person_count,
+                "fields": {
+                    "person_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "full_name": {"generation_type": "faker", "provider": "name"},
+                },
+            },
+            "message": {
+                "count": message_count,
+                "relations": {"sender": {"entity": "person"}},
+                "fields": {
+                    "message_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "note": {
+                        "generation_type": "llm",
+                        "prompt": "Write a note from {sender.full_name}.",
+                        "context": ["sender.full_name"],
+                    },
+                },
+            },
+        },
+    }
+
+
+def _single_field_schema(count: int) -> dict:
+    return {
+        "name": "notes",
+        "seed": 5,
+        "entities": {
+            "item": {
+                "count": count,
+                "fields": {
+                    "item_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "text": {
+                        "generation_type": "llm",
+                        "prompt": "Describe {item_id}.",
+                        "context": ["item_id"],
+                    },
+                },
+            }
+        },
+    }
+
+
+def _config(**overrides: Any) -> LLMGenerationConfig:
+    base: dict[str, Any] = {
+        "provider": "openai",
+        "model": "gpt-4o-mini",
+        "max_retries": 0,
+        "retry_base_delay_seconds": 0.0,
+        "max_concurrency": 8,
+    }
+    base.update(overrides)
+    return LLMGenerationConfig(**base)
+
+
+# ---------------------------------------------------------------------------
+# LiteLLMProvider
+# ---------------------------------------------------------------------------
+
+
+def test_litellm_provider_passes_model_and_prompt_and_parses_response() -> None:
+    recorded: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        recorded.update(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="generated text"))]
+        )
+
+    provider = LiteLLMProvider(acompletion=fake_acompletion)
+    result = asyncio.run(
+        provider.generate("Hello there", model="gpt-4o-mini", provider="openai", temperature=0.3)
+    )
+
+    assert result == "generated text"
+    assert recorded["model"] == "gpt-4o-mini"
+    assert recorded["custom_llm_provider"] == "openai"
+    assert recorded["temperature"] == 0.3
+    assert recorded["messages"] == [{"role": "user", "content": "Hello there"}]
+
+
+def test_litellm_provider_parses_dict_response() -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        return {"choices": [{"message": {"content": "dict text"}}]}
+
+    provider = LiteLLMProvider(acompletion=fake_acompletion)
+    result = asyncio.run(provider.generate("hi", model="m"))
+
+    assert result == "dict text"
+
+
+# ---------------------------------------------------------------------------
+# SemanticGenerator: successful ordered fill
+# ---------------------------------------------------------------------------
+
+
+def test_generate_all_fills_all_llm_fields_in_order() -> None:
+    schema = load_schema_from_dict(_ordered_llm_schema(count=3))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = EchoProvider()
+
+    result = asyncio.run(SemanticGenerator(schema, _config(), provider).generate_all(structural))
+
+    for row in result["person"]:
+        assert row["bio"] == f"Bio for {row['full_name']}."
+        # The summary was generated after the bio and interpolated the bio's value,
+        # proving llm fields are filled in field order.
+        assert row["summary"] == f"Summary using [{row['bio']}] and {row['full_name']}."
+
+
+def test_cross_relation_context_is_resolved() -> None:
+    schema = load_schema_from_dict(_relational_schema())
+    structural = StructuralGenerator(schema).generate_all()
+    provider = EchoProvider()
+
+    result = asyncio.run(SemanticGenerator(schema, _config(), provider).generate_all(structural))
+
+    people_by_name = {p["full_name"] for p in result["person"]}
+    for msg in result["message"]:
+        assert msg["note"].startswith("Write a note from ")
+        sender_name = msg["note"][len("Write a note from ") : -1]
+        assert sender_name in people_by_name
+
+
+# ---------------------------------------------------------------------------
+# SemanticGenerator: concurrency bound
+# ---------------------------------------------------------------------------
+
+
+def test_concurrency_never_exceeds_max_concurrency() -> None:
+    schema = load_schema_from_dict(_single_field_schema(count=12))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = ConcurrencyProbeProvider(hold_seconds=0.02)
+    config = _config(max_concurrency=3)
+
+    asyncio.run(SemanticGenerator(schema, config, provider).generate_all(structural))
+
+    assert provider.max_in_flight <= 3
+    assert provider.max_in_flight > 1  # confirms calls actually run concurrently
+
+
+# ---------------------------------------------------------------------------
+# SemanticGenerator: retry with backoff
+# ---------------------------------------------------------------------------
+
+
+def test_retries_with_backoff_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    delays: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = FlakyProvider(fail_times=2)
+    config = _config(max_retries=5, retry_base_delay_seconds=0.5)
+
+    result = asyncio.run(SemanticGenerator(schema, config, provider).generate_all(structural))
+
+    assert result["item"][0]["text"] == "recovered"
+    assert provider.call_count == 3  # two failures + one success
+    assert delays == [0.5, 1.0]  # exponential backoff between the retries
+
+
+# ---------------------------------------------------------------------------
+# SemanticGenerator: provider fallback
+# ---------------------------------------------------------------------------
+
+
+def test_falls_back_to_next_provider_when_primary_exhausted() -> None:
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = ProviderRoutingStub(failing_provider="openai")
+    config = _config(
+        provider="openai",
+        model="gpt-4o-mini",
+        fallback_providers=[ProviderSpec(provider="anthropic", model="claude-3-5")],
+        max_retries=2,
+    )
+
+    result = asyncio.run(SemanticGenerator(schema, config, provider).generate_all(structural))
+
+    assert result["item"][0]["text"] == "from-fallback"
+    # Primary attempted max_retries + 1 times, then the fallback once.
+    assert provider.calls == ["openai", "openai", "openai", "anthropic"]
+
+
+# ---------------------------------------------------------------------------
+# SemanticGenerator: total failure is structured, not a silent placeholder
+# ---------------------------------------------------------------------------
+
+
+def test_total_failure_raises_structured_error_without_placeholder() -> None:
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = AlwaysFailsProvider()
+    config = _config(
+        provider="openai",
+        model="gpt-4o-mini",
+        fallback_providers=[ProviderSpec(provider="anthropic", model="claude-3-5")],
+        max_retries=1,
+    )
+
+    with pytest.raises(FieldGenerationError) as exc:
+        asyncio.run(SemanticGenerator(schema, config, provider).generate_all(structural))
+
+    failure = exc.value.failure
+    assert failure.entity == "item"
+    assert failure.field == "text"
+    assert failure.row_index == 0
+    # Both providers were tried and recorded; the field was never silently filled.
+    assert [a.provider for a in failure.attempts] == ["openai", "anthropic"]
+    assert structural["item"][0]["text"] is None
+
+
+# ---------------------------------------------------------------------------
+# SemanticGenerator: streaming batch iterator
+# ---------------------------------------------------------------------------
+
+
+def test_iter_batches_yields_all_rows_preserving_identity() -> None:
+    schema = load_schema_from_dict(_single_field_schema(count=7))
+    structural = StructuralGenerator(schema).generate_all()
+    original_rows = list(structural["item"])  # same objects, for identity checks
+    provider = EchoProvider()
+
+    async def collect() -> list[tuple[str, list[dict[str, Any]]]]:
+        gen = SemanticGenerator(schema, _config(), provider)
+        return [batch async for batch in gen.iter_batches(structural, batch_size=3)]
+
+    batches = asyncio.run(collect())
+
+    assert [len(rows) for _, rows in batches] == [3, 3, 1]
+    yielded = [row for _, rows in batches for row in rows]
+    assert len(yielded) == 7
+    # Row identity is preserved: the yielded objects are the very same structural rows.
+    for produced, original in zip(yielded, original_rows):
+        assert produced is original
+        assert produced["text"] == f"Describe {produced['item_id']}."
+
+
+def test_iter_batches_rejects_non_positive_batch_size() -> None:
+    schema = load_schema_from_dict(_single_field_schema(count=2))
+    structural = StructuralGenerator(schema).generate_all()
+
+    async def run() -> None:
+        gen = SemanticGenerator(schema, _config(), EchoProvider())
+        async for _ in gen.iter_batches(structural, batch_size=0):
+            pass
+
+    with pytest.raises(ValueError, match="batch_size must be positive"):
+        asyncio.run(run())

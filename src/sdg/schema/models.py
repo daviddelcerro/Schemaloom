@@ -1,0 +1,542 @@
+"""Typed pydantic models for the synthetic-data-generator schema DSL.
+
+A schema is a domain-agnostic description of the dataset to generate. It declares
+entities, how many rows of each to produce, the relationships between them, and,
+per field, the strategy used to generate values:
+
+- ``faker``: a value produced by a named Faker provider.
+- ``rule``: a value drawn from a named, parameterized distribution, or derived
+  from other fields of the same entity.
+- ``llm``: free text produced by an LLM from a prompt template and an explicit list
+  of context references (other fields of the same row, one relation hop away at most).
+
+All structural validation (distribution parameters, reference resolution, and
+dependency-cycle detection) happens at load time. The generators consume the
+validated models; they never re-validate the DSL.
+"""
+
+from datetime import datetime
+from typing import Annotated, Any, Literal, Optional, Union
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    field_validator,
+    model_validator,
+)
+
+_APPROX_WEIGHT_SUM_TOLERANCE = 1e-6
+
+
+class _Base(BaseModel):
+    """Base model: forbid unknown keys and accept field names or aliases."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+# ---------------------------------------------------------------------------
+# Parsed reference types
+# ---------------------------------------------------------------------------
+
+
+class ContextRef(_Base):
+    """A reference used by an ``llm`` field to another already-generated value.
+
+    A reference is one of:
+
+    - a field of the same entity (``"subject"``): ``relation`` is ``None``.
+    - a field reached across a single declared relation (``"sender.full_name"``):
+      ``relation`` is the relation name, ``field`` the target entity's field.
+
+    Attributes:
+        relation: The relation hop name, or ``None`` for a same-entity reference.
+        field: The referenced field name.
+        raw: The original, unparsed reference string (kept for error messages).
+    """
+
+    relation: Optional[str] = None
+    field: str
+    raw: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        raw = value.strip()
+        parts = raw.split(".")
+        if len(parts) == 1 and parts[0]:
+            return {"relation": None, "field": parts[0], "raw": raw}
+        if len(parts) == 2 and all(parts):
+            return {"relation": parts[0], "field": parts[1], "raw": raw}
+        raise ValueError(
+            f"context reference {raw!r} is malformed; use 'field' for a same-entity "
+            "reference or 'relation.field' for a one-hop reference across a relation"
+        )
+
+
+class Constraint(_Base):
+    """A parsed relation constraint.
+
+    Only inequality against another relation of the same entity is supported for
+    now (e.g. ``"!= sender"`` so that a recipient is never its own sender). The
+    grammar is deliberately minimal but modelled as a structure so it can grow.
+
+    Attributes:
+        op: The constraint operator. Only ``"!="`` is currently supported.
+        other: The name of the sibling relation this relation must differ from.
+        raw: The original, unparsed constraint string.
+    """
+
+    op: Literal["!="]
+    other: str
+    raw: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        raw = value.strip()
+        if not raw.startswith("!="):
+            raise ValueError(
+                f"constraint {raw!r} is not supported; the only supported form is "
+                "'!= <relation_name>'"
+            )
+        other = raw[2:].strip()
+        if not other:
+            raise ValueError(
+                "constraint '!=' is missing the name of the relation it must differ from"
+            )
+        return {"op": "!=", "other": other, "raw": raw}
+
+
+# ---------------------------------------------------------------------------
+# Field definitions (discriminated on generation_type / rule)
+# ---------------------------------------------------------------------------
+
+
+class FakerField(_Base):
+    """A field produced by a named Faker provider.
+
+    Attributes:
+        generation_type: Always ``"faker"``.
+        provider: A Faker provider name (e.g. ``"name"``, ``"uuid4"``).
+        locale: Optional Faker locale (e.g. ``"en_US"``, ``"es_ES"``).
+    """
+
+    generation_type: Literal["faker"]
+    provider: str = Field(min_length=1)
+    locale: Optional[str] = None
+
+
+class _RuleBase(_Base):
+    """Common base for all ``rule`` fields."""
+
+    generation_type: Literal["rule"]
+
+
+class NormalRule(_RuleBase):
+    """A value drawn from a normal (Gaussian) distribution."""
+
+    rule: Literal["normal"]
+    mean: float
+    std: float
+
+    @field_validator("std")
+    @classmethod
+    def _std_positive(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError(f"std must be greater than 0 (got {value})")
+        return value
+
+
+class UniformRule(_RuleBase):
+    """A value drawn from a continuous uniform distribution over ``[low, high)``."""
+
+    rule: Literal["uniform"]
+    low: float
+    high: float
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> "UniformRule":
+        if self.high <= self.low:
+            raise ValueError(f"high ({self.high}) must be greater than low ({self.low})")
+        return self
+
+
+class CategoricalRule(_RuleBase):
+    """A value drawn from a weighted categorical distribution."""
+
+    rule: Literal["categorical"]
+    choices: list[Union[str, int, float, bool]] = Field(min_length=1)
+    weights: list[float] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check_weights(self) -> "CategoricalRule":
+        if len(self.weights) != len(self.choices):
+            raise ValueError(
+                f"weights length ({len(self.weights)}) must match choices length "
+                f"({len(self.choices)})"
+            )
+        if any(w < 0 for w in self.weights):
+            raise ValueError("weights must all be non-negative")
+        total = sum(self.weights)
+        if abs(total - 1.0) > _APPROX_WEIGHT_SUM_TOLERANCE:
+            raise ValueError(f"weights must sum to 1.0 (got {total})")
+        return self
+
+
+class DatetimeRule(_RuleBase):
+    """A timestamp drawn from a bounded window with optional shape hints."""
+
+    rule: Literal["datetime_distribution"]
+    start: datetime
+    end: datetime
+    weekday_bias: Optional[list[float]] = None
+    hours_peak: Optional[list[int]] = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "DatetimeRule":
+        if self.end <= self.start:
+            raise ValueError(f"end ({self.end}) must be after start ({self.start})")
+        if self.weekday_bias is not None:
+            if len(self.weekday_bias) != 7:
+                raise ValueError(
+                    f"weekday_bias must have exactly 7 values, one per weekday "
+                    f"(got {len(self.weekday_bias)})"
+                )
+            if any(w < 0 for w in self.weekday_bias):
+                raise ValueError("weekday_bias values must all be non-negative")
+        if self.hours_peak is not None:
+            if not self.hours_peak:
+                raise ValueError("hours_peak must not be empty when provided")
+            if any(not 0 <= h <= 23 for h in self.hours_peak):
+                raise ValueError("hours_peak values must all be in the range 0-23")
+        return self
+
+
+class DerivedRule(_RuleBase):
+    """A field whose value is derived from other fields of the same entity.
+
+    The derivation logic is intentionally not modelled here: the schema layer only
+    declares the dependency so that generation order can be resolved. The generator
+    is responsible for computing the value.
+
+    Attributes:
+        rule: Always ``"derived"``.
+        from_fields: Names of same-entity fields this field depends on (alias ``from``).
+    """
+
+    rule: Literal["derived"]
+    from_fields: list[str] = Field(alias="from", min_length=1)
+
+
+class LLMField(_Base):
+    """A free-text field produced by an LLM.
+
+    An ``llm`` field never generates in a vacuum: it must declare a non-empty list
+    of context references to already-generated values and a prompt template.
+
+    Attributes:
+        generation_type: Always ``"llm"``.
+        prompt: A non-empty prompt template.
+        context: A non-empty list of parsed context references.
+    """
+
+    generation_type: Literal["llm"]
+    prompt: str
+    context: list[ContextRef] = Field(min_length=1)
+
+    @field_validator("prompt")
+    @classmethod
+    def _prompt_non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("prompt must be a non-empty template")
+        return value
+
+
+def _field_discriminator(value: Any) -> Optional[str]:
+    """Return the discriminator tag for a field definition.
+
+    ``faker`` and ``llm`` fields are tagged by ``generation_type``. ``rule`` fields
+    are tagged by their ``rule`` name so each distribution has its own model.
+    """
+    if isinstance(value, dict):
+        gen_type = value.get("generation_type")
+        rule = value.get("rule")
+    else:
+        gen_type = getattr(value, "generation_type", None)
+        rule = getattr(value, "rule", None)
+    if gen_type == "rule":
+        return rule
+    return gen_type
+
+
+FieldDef = Annotated[
+    Union[
+        Annotated[FakerField, Tag("faker")],
+        Annotated[LLMField, Tag("llm")],
+        Annotated[NormalRule, Tag("normal")],
+        Annotated[UniformRule, Tag("uniform")],
+        Annotated[CategoricalRule, Tag("categorical")],
+        Annotated[DatetimeRule, Tag("datetime_distribution")],
+        Annotated[DerivedRule, Tag("derived")],
+    ],
+    Discriminator(_field_discriminator),
+]
+"""A field definition, discriminated on ``generation_type`` (and ``rule``)."""
+
+
+# ---------------------------------------------------------------------------
+# Entities and schema
+# ---------------------------------------------------------------------------
+
+
+class RelationDef(_Base):
+    """A relation from the owning entity to a target entity.
+
+    Attributes:
+        entity: The name of the target entity.
+        constraint: An optional parsed constraint against a sibling relation.
+    """
+
+    entity: str
+    constraint: Optional[Constraint] = None
+
+
+class EntityDef(_Base):
+    """A single entity: how many rows, its relations, and its fields.
+
+    Attributes:
+        count: Number of rows to generate. Must be greater than 0.
+        relations: Named relations to other entities.
+        fields: Named field definitions.
+    """
+
+    count: int = Field(gt=0)
+    relations: dict[str, RelationDef] = Field(default_factory=dict)
+    fields: dict[str, FieldDef] = Field(min_length=1)
+
+
+class _CycleError(ValueError):
+    """Internal error carrying the members of a detected dependency cycle."""
+
+    def __init__(self, cycle: list[str]) -> None:
+        self.cycle = cycle
+        super().__init__(" -> ".join(cycle))
+
+
+def _toposort(deps: dict[str, set[str]]) -> list[str]:
+    """Return nodes in dependency-first order.
+
+    Args:
+        deps: Mapping of node to the set of nodes it depends on (which must come
+            first in the resulting order). Dependencies not present as keys are
+            ignored.
+
+    Returns:
+        A list of nodes ordered so that every node appears after all of its
+        dependencies.
+
+    Raises:
+        _CycleError: If the dependency graph contains a cycle.
+    """
+    order: list[str] = []
+    state: dict[str, int] = {}  # 1 = visiting, 2 = done
+    path: list[str] = []
+
+    def visit(node: str) -> None:
+        current = state.get(node)
+        if current == 2:
+            return
+        if current == 1:
+            start = path.index(node)
+            raise _CycleError(path[start:] + [node])
+        state[node] = 1
+        path.append(node)
+        for dep in sorted(deps.get(node, ())):
+            visit(dep)
+        path.pop()
+        state[node] = 2
+        order.append(node)
+
+    for node in deps:
+        visit(node)
+    return order
+
+
+class Schema(_Base):
+    """A validated synthetic-dataset schema.
+
+    Attributes:
+        name: A human-readable name for the schema.
+        seed: An optional global random seed for deterministic generation.
+        entities: Named entity definitions.
+    """
+
+    name: str = Field(min_length=1)
+    seed: Optional[int] = None
+    entities: dict[str, EntityDef] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_references_and_cycles(self) -> "Schema":
+        errors: list[str] = []
+        entity_names = set(self.entities)
+
+        for ename, entity in self.entities.items():
+            rel_names = set(entity.relations)
+            field_names = set(entity.fields)
+
+            for rname, rel in entity.relations.items():
+                if rel.entity not in entity_names:
+                    errors.append(
+                        f"Entity {ename!r}, relation {rname!r}: target entity "
+                        f"{rel.entity!r} does not exist in the schema"
+                    )
+                if rel.constraint is not None:
+                    other = rel.constraint.other
+                    if other == rname:
+                        errors.append(
+                            f"Entity {ename!r}, relation {rname!r}: constraint cannot "
+                            "reference the relation itself"
+                        )
+                    elif other not in rel_names:
+                        errors.append(
+                            f"Entity {ename!r}, relation {rname!r}: constraint references "
+                            f"relation {other!r} which is not defined on this entity"
+                        )
+
+            for fname, field in entity.fields.items():
+                if isinstance(field, DerivedRule):
+                    for dep in field.from_fields:
+                        if dep == fname:
+                            errors.append(
+                                f"Entity {ename!r}, field {fname!r}: 'from' cannot "
+                                "reference the field itself"
+                            )
+                        elif dep not in field_names:
+                            errors.append(
+                                f"Entity {ename!r}, field {fname!r}: 'from' references "
+                                f"field {dep!r} which does not exist in this entity"
+                            )
+                elif isinstance(field, LLMField):
+                    for ref in field.context:
+                        self._validate_context_ref(errors, ename, fname, ref, field_names, entity)
+
+        try:
+            self.entity_order()
+        except _CycleError as exc:
+            errors.append(
+                "Entity dependency cycle detected via relations: " + " -> ".join(exc.cycle)
+            )
+
+        for ename in self.entities:
+            try:
+                self.field_order(ename)
+            except _CycleError as exc:
+                errors.append(
+                    f"Entity {ename!r}: field dependency cycle detected: "
+                    + " -> ".join(exc.cycle)
+                )
+
+        if errors:
+            raise ValueError("\n".join(errors))
+        return self
+
+    def _validate_context_ref(
+        self,
+        errors: list[str],
+        ename: str,
+        fname: str,
+        ref: ContextRef,
+        field_names: set[str],
+        entity: EntityDef,
+    ) -> None:
+        """Validate a single ``llm`` context reference, appending any error."""
+        if ref.relation is None:
+            if ref.field == fname:
+                errors.append(
+                    f"Entity {ename!r}, field {fname!r}: context reference {ref.raw!r} "
+                    "cannot reference the field itself"
+                )
+            elif ref.field not in field_names:
+                errors.append(
+                    f"Entity {ename!r}, field {fname!r}: context reference {ref.raw!r} "
+                    f"points to field {ref.field!r} which does not exist in this entity"
+                )
+            return
+
+        if ref.relation not in entity.relations:
+            errors.append(
+                f"Entity {ename!r}, field {fname!r}: context reference {ref.raw!r} uses "
+                f"relation {ref.relation!r} which is not declared on this entity"
+            )
+            return
+
+        target = entity.relations[ref.relation].entity
+        if target not in self.entities:
+            # The dangling relation target is already reported by the relation check.
+            return
+        if ref.field not in self.entities[target].fields:
+            errors.append(
+                f"Entity {ename!r}, field {fname!r}: context reference {ref.raw!r} points to "
+                f"field {ref.field!r} which does not exist on target entity {target!r}"
+            )
+
+    def entity_order(self) -> list[str]:
+        """Return entity names in generation (dependency-first) order.
+
+        An entity depends on every entity it has a relation to; dependencies are
+        generated first so foreign keys can be assigned.
+
+        Returns:
+            Entity names ordered so each entity follows all entities it references.
+
+        Raises:
+            _CycleError: If the entity relation graph contains a cycle.
+        """
+        deps: dict[str, set[str]] = {
+            name: {
+                rel.entity for rel in entity.relations.values() if rel.entity in self.entities
+            }
+            for name, entity in self.entities.items()
+        }
+        return _toposort(deps)
+
+    def field_order(self, entity: str) -> list[str]:
+        """Return the field names of ``entity`` in generation order.
+
+        A field depends on same-entity fields it references through ``from``
+        (derived rules) or through same-entity ``context`` references (llm fields).
+        Cross-relation references are covered by :meth:`entity_order`.
+
+        Args:
+            entity: The entity whose field order is requested.
+
+        Returns:
+            Field names ordered so each field follows its same-entity dependencies.
+
+        Raises:
+            KeyError: If ``entity`` is not defined in the schema.
+            _CycleError: If the field dependency graph contains a cycle.
+        """
+        if entity not in self.entities:
+            raise KeyError(f"unknown entity {entity!r}")
+        ent = self.entities[entity]
+        deps: dict[str, set[str]] = {}
+        for fname, field in ent.fields.items():
+            dependencies: set[str] = set()
+            if isinstance(field, DerivedRule):
+                dependencies.update(f for f in field.from_fields if f in ent.fields)
+            elif isinstance(field, LLMField):
+                dependencies.update(
+                    ref.field
+                    for ref in field.context
+                    if ref.relation is None and ref.field in ent.fields
+                )
+            deps[fname] = dependencies
+        return _toposort(deps)

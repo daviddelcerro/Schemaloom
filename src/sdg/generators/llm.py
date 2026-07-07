@@ -1,0 +1,429 @@
+"""Semantic (LLM) generation of the ``llm`` fields structural generation leaves blank.
+
+Structural generation runs first and fills every ``faker``/``rule`` field, leaving
+each ``llm`` field as ``None``. This module fills those blanks: for each ``llm``
+field it builds a prompt from the row's already-generated values (via
+:func:`sdg.generators.context.build_prompt`) and calls a provider through the single
+:class:`LLMProvider` interface.
+
+Design summary
+--------------
+- **One provider interface.** All calls go through :class:`LLMProvider`. The only
+  implementation, :class:`LiteLLMProvider`, delegates to ``litellm`` so provider
+  plumbing (OpenAI, Anthropic, Gemini, Ollama, ...) stays a configuration concern;
+  there is no per-provider branching in this module.
+- **Config-driven provider/model, never hardcoded.** :class:`LLMGenerationConfig`
+  carries the primary provider+model, an ordered fallback list, temperature, and the
+  concurrency/retry knobs.
+- **Bounded concurrency.** A single :class:`asyncio.Semaphore` (``max_concurrency``)
+  caps the number of in-flight LLM calls across the whole run.
+- **Retry then fall back.** Each provider is retried with exponential backoff up to
+  ``max_retries`` times; when a provider is exhausted the next provider in the chain
+  is tried. When every provider is exhausted for a field, generation does *not*
+  invent a placeholder — it raises :class:`FieldGenerationError` carrying a
+  structured :class:`GenerationFailure` the caller can act on.
+- **Streaming batches.** :meth:`SemanticGenerator.iter_batches` mirrors the
+  structural generator's batch interface (as an async iterator) so the pipeline can
+  run structural batch -> semantic fill -> curation, batch by batch.
+
+Secrets: API keys are never read, logged, or persisted here. ``litellm`` reads them
+from its standard environment variables; nothing in this module touches them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..schema.models import LLMField, Schema
+from .context import build_prompt
+from .structural import GeneratedData
+
+_DEFAULT_MAX_CONCURRENCY = 8
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+
+class ProviderSpec(BaseModel):
+    """A single provider+model endpoint.
+
+    Attributes:
+        provider: A ``litellm`` provider name (e.g. ``"openai"``, ``"anthropic"``,
+            ``"gemini"``, ``"ollama"``). Passed to ``litellm`` as the provider; never
+            hardcoded in code.
+        model: The model name within that provider (e.g. ``"gpt-4o-mini"``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
+class LLMGenerationConfig(BaseModel):
+    """The minimal config the semantic layer needs.
+
+    This is intentionally *not* the full ``RunConfig``: it carries only what LLM
+    generation requires. The pipeline layer composes it into the wider run config.
+
+    Attributes:
+        provider: The primary provider name.
+        model: The primary model name.
+        fallback_providers: Ordered provider+model endpoints tried, in order, only
+            after the primary is exhausted. Empty means no fallback.
+        temperature: Sampling temperature passed to the provider. LLM output is not
+            deterministic; this exposes the knob rather than pretending otherwise.
+        max_concurrency: Maximum number of concurrent in-flight LLM calls.
+        max_retries: Maximum retries (beyond the first attempt) per provider before
+            falling back to the next provider.
+        retry_base_delay_seconds: Base delay for exponential backoff between retries.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    fallback_providers: list[ProviderSpec] = Field(default_factory=list)
+    temperature: float = 0.7
+    max_concurrency: int = Field(default=_DEFAULT_MAX_CONCURRENCY, gt=0)
+    max_retries: int = Field(default=3, ge=0)
+    retry_base_delay_seconds: float = Field(default=0.5, ge=0)
+
+    def provider_chain(self) -> list[ProviderSpec]:
+        """Return the primary endpoint followed by the fallback endpoints, in order."""
+        return [ProviderSpec(provider=self.provider, model=self.model), *self.fallback_providers]
+
+
+# ---------------------------------------------------------------------------
+# Structured failure model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProviderAttempt:
+    """One exhausted provider and the last error it produced."""
+
+    provider: str
+    model: str
+    error: str
+
+
+@dataclass(frozen=True)
+class GenerationFailure:
+    """A single ``llm`` field that could not be generated by any provider.
+
+    Attributes:
+        entity: The entity the failing row belongs to.
+        row_index: The row's index within its entity.
+        field: The failing ``llm`` field name.
+        attempts: One entry per provider tried, each with its final error message.
+    """
+
+    entity: str
+    row_index: int
+    field: str
+    attempts: list[ProviderAttempt] = field(default_factory=list)
+
+
+class LLMGenerationError(RuntimeError):
+    """Base class for semantic-generation failures."""
+
+
+class FieldGenerationError(LLMGenerationError):
+    """Every provider (and its retries) was exhausted for one field.
+
+    No placeholder is substituted; the caller receives this structured failure and
+    decides what to do (regenerate, drop, abort the run, ...).
+
+    Attributes:
+        failure: The structured description of what was tried and how it failed.
+    """
+
+    def __init__(self, failure: GenerationFailure) -> None:
+        self.failure = failure
+        attempts = "; ".join(f"{a.provider}/{a.model}: {a.error}" for a in failure.attempts)
+        super().__init__(
+            f"entity {failure.entity!r}, row {failure.row_index}, field "
+            f"{failure.field!r}: all providers exhausted [{attempts}]"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Provider interface + litellm implementation
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class LLMProvider(Protocol):
+    """The single interface every LLM call in the project goes through.
+
+    Implementations translate a prompt and a chosen model into generated text. They
+    must be safe to call concurrently.
+    """
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        """Generate text for ``prompt`` using ``model``.
+
+        Args:
+            prompt: The fully interpolated prompt.
+            model: The model name to use.
+            **kwargs: Provider-agnostic options (e.g. ``provider``, ``temperature``).
+
+        Returns:
+            The generated text.
+        """
+        ...
+
+
+class LiteLLMProvider:
+    """:class:`LLMProvider` backed by ``litellm.acompletion``.
+
+    ``litellm`` handles all provider-specific transport, so this class contains no
+    per-provider branching. The provider is passed through as ``custom_llm_provider``
+    so ``litellm`` routes to the configured backend.
+
+    Args:
+        acompletion: An override for ``litellm.acompletion``, used to inject a stub in
+            tests. When ``None``, ``litellm`` is imported lazily on first use so that
+            importing this module never requires ``litellm`` to be installed.
+    """
+
+    def __init__(self, acompletion: Any = None) -> None:
+        self._acompletion = acompletion
+
+    def _resolve_acompletion(self) -> Any:
+        if self._acompletion is not None:
+            return self._acompletion
+        import litellm  # imported lazily: keeps litellm an optional call-time dependency
+
+        return litellm.acompletion
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        """Generate text via ``litellm.acompletion`` and return the message content."""
+        provider = kwargs.pop("provider", None)
+        params: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if provider is not None:
+            params["custom_llm_provider"] = provider
+        params.update(kwargs)
+        response = await self._resolve_acompletion()(**params)
+        return _extract_text(response)
+
+
+def _extract_text(response: Any) -> str:
+    """Pull the assistant message text out of a litellm/OpenAI-shaped response."""
+    choices = response["choices"] if isinstance(response, dict) else response.choices
+    first = choices[0]
+    message = first["message"] if isinstance(first, dict) else first.message
+    content = message["content"] if isinstance(message, dict) else message.content
+    if content is None:
+        raise LLMGenerationError("provider returned an empty message with no content")
+    return content
+
+
+# ---------------------------------------------------------------------------
+# Semantic generator
+# ---------------------------------------------------------------------------
+
+
+class SemanticGenerator:
+    """Fills the ``llm`` fields of structurally generated rows.
+
+    For each entity in :meth:`~sdg.schema.models.Schema.entity_order`, the generator
+    walks that entity's ``llm`` fields in :meth:`~sdg.schema.models.Schema.field_order`
+    so a later ``llm`` field's prompt can reference an earlier ``llm`` field's value.
+    Rows within a batch are filled concurrently under a shared semaphore; batches are
+    yielded in order so the pipeline can stream.
+
+    Attributes:
+        schema: The validated schema being generated.
+        config: The LLM generation configuration.
+        provider: The :class:`LLMProvider` all calls go through.
+    """
+
+    def __init__(
+        self,
+        schema: Schema,
+        config: LLMGenerationConfig,
+        provider: LLMProvider | None = None,
+    ) -> None:
+        """Build a semantic generator.
+
+        Args:
+            schema: A validated schema (consumed, never re-validated).
+            config: LLM provider/model, fallback chain, concurrency and retry knobs.
+            provider: The provider to call. Defaults to :class:`LiteLLMProvider`.
+        """
+        self.schema = schema
+        self.config = config
+        self.provider = provider if provider is not None else LiteLLMProvider()
+
+    # -- public generation API -------------------------------------------
+
+    async def generate_all(self, structural: GeneratedData) -> GeneratedData:
+        """Fill every ``llm`` field of every row and return the completed data.
+
+        Rows are filled in place, so the returned mapping holds the same row objects
+        that were passed in (row identity is preserved).
+
+        Args:
+            structural: The structural output ``{entity: [row, ...]}`` with ``llm``
+                fields still ``None``.
+
+        Returns:
+            The same mapping with every ``llm`` field filled.
+
+        Raises:
+            FieldGenerationError: If any field exhausts all providers and retries.
+        """
+        async for _ in self.iter_batches(structural, batch_size=None):
+            pass
+        return structural
+
+    async def iter_batches(
+        self, structural: GeneratedData, batch_size: int | None = None
+    ) -> AsyncIterator[tuple[str, list[dict[str, Any]]]]:
+        """Yield ``(entity_name, batch)`` pairs as each batch's ``llm`` fields fill.
+
+        Entities are yielded in dependency-first order (matching the structural
+        generator). Rows are filled in place; each yielded batch holds the same row
+        objects present in ``structural``.
+
+        Args:
+            structural: The structural output to complete.
+            batch_size: Maximum rows per yielded batch. ``None`` yields one batch per
+                entity. Must be positive when provided.
+
+        Yields:
+            Tuples of the entity name and the just-completed batch of rows.
+
+        Raises:
+            ValueError: If ``batch_size`` is not positive.
+            FieldGenerationError: If a field exhausts all providers and retries.
+        """
+        if batch_size is not None and batch_size <= 0:
+            raise ValueError(f"batch_size must be positive (got {batch_size})")
+
+        semaphore = asyncio.Semaphore(self.config.max_concurrency)
+        indexes = self._build_indexes(structural)
+
+        for ename in self.schema.entity_order():
+            rows = structural.get(ename, [])
+            entity = self.schema.entities[ename]
+            llm_fields = [
+                fname
+                for fname in self.schema.field_order(ename)
+                if isinstance(entity.fields[fname], LLMField)
+            ]
+            chunk = batch_size if batch_size is not None else max(len(rows), 1)
+            for start in range(0, len(rows), chunk):
+                batch = rows[start : start + chunk]
+                if llm_fields:
+                    await asyncio.gather(
+                        *(
+                            self._fill_row(
+                                ename, start + offset, row, llm_fields, indexes, semaphore
+                            )
+                            for offset, row in enumerate(batch)
+                        )
+                    )
+                yield ename, batch
+
+    # -- internal helpers -------------------------------------------------
+
+    def _build_indexes(self, structural: GeneratedData) -> dict[str, dict[Any, dict[str, Any]]]:
+        """Index each entity's rows by identifying value for relation resolution.
+
+        The identifying value is the first declared field of the entity — the same
+        convention the structural generator uses to store foreign keys.
+        """
+        indexes: dict[str, dict[Any, dict[str, Any]]] = {}
+        for ename, entity in self.schema.entities.items():
+            id_field = next(iter(entity.fields))
+            rows = structural.get(ename, [])
+            indexes[ename] = {row[id_field]: row for row in rows}
+        return indexes
+
+    def _related_rows(
+        self,
+        ename: str,
+        row: dict[str, Any],
+        indexes: dict[str, dict[Any, dict[str, Any]]],
+    ) -> dict[str, dict[str, Any]]:
+        """Resolve, per relation, the target row this row points at via its FK value."""
+        related: dict[str, dict[str, Any]] = {}
+        for rname, rel in self.schema.entities[ename].relations.items():
+            fk_value = row.get(rname)
+            target = indexes.get(rel.entity, {}).get(fk_value)
+            if target is not None:
+                related[rname] = target
+        return related
+
+    async def _fill_row(
+        self,
+        ename: str,
+        row_index: int,
+        row: dict[str, Any],
+        llm_fields: list[str],
+        indexes: dict[str, dict[Any, dict[str, Any]]],
+        semaphore: asyncio.Semaphore,
+    ) -> None:
+        """Fill one row's ``llm`` fields in field order, in place."""
+        entity = self.schema.entities[ename]
+        related = self._related_rows(ename, row, indexes)
+        for fname in llm_fields:
+            field_def = entity.fields[fname]
+            assert isinstance(field_def, LLMField)  # guaranteed by the caller's filter
+            prompt = build_prompt(field_def, row, related)
+            row[fname] = await self._generate_field(ename, row_index, fname, prompt, semaphore)
+
+    async def _generate_field(
+        self,
+        ename: str,
+        row_index: int,
+        fname: str,
+        prompt: str,
+        semaphore: asyncio.Semaphore,
+    ) -> str:
+        """Generate one field, retrying each provider then falling back in order."""
+        attempts: list[ProviderAttempt] = []
+        for spec in self.config.provider_chain():
+            try:
+                return await self._generate_with_retry(spec, prompt, semaphore)
+            except Exception as exc:  # noqa: BLE001 - recorded and surfaced structurally
+                attempts.append(
+                    ProviderAttempt(provider=spec.provider, model=spec.model, error=str(exc))
+                )
+        raise FieldGenerationError(
+            GenerationFailure(entity=ename, row_index=row_index, field=fname, attempts=attempts)
+        )
+
+    async def _generate_with_retry(
+        self, spec: ProviderSpec, prompt: str, semaphore: asyncio.Semaphore
+    ) -> str:
+        """Call one provider, retrying with exponential backoff up to ``max_retries``."""
+        last_error: Exception | None = None
+        for attempt in range(self.config.max_retries + 1):
+            try:
+                async with semaphore:
+                    return await self.provider.generate(
+                        prompt,
+                        model=spec.model,
+                        provider=spec.provider,
+                        temperature=self.config.temperature,
+                    )
+            except Exception as exc:  # noqa: BLE001 - retried, then bubbled to fallback
+                last_error = exc
+                if attempt < self.config.max_retries:
+                    await asyncio.sleep(self.config.retry_base_delay_seconds * (2**attempt))
+        assert last_error is not None  # the loop runs at least once
+        raise last_error

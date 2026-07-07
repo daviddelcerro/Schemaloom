@@ -1,0 +1,54 @@
+"""Generation layer: structural (deterministic) and semantic (LLM) row generation.
+
+Structural generation fills every ``faker``/``rule`` field deterministically and
+leaves ``llm`` fields as ``None``; the semantic layer fills those blanks through a
+single provider interface with bounded concurrency, retry, and provider fallback.
+Prompt interpolation lives in one place (:func:`build_prompt`).
+"""
+
+from .context import PromptContextError, build_prompt
+from .llm import (
+    FieldGenerationError,
+    GenerationFailure,
+    LiteLLMProvider,
+    LLMGenerationConfig,
+    LLMGenerationError,
+    LLMProvider,
+    ProviderAttempt,
+    ProviderSpec,
+    SemanticGenerator,
+)
+from .structural import (
+    DerivationFn,
+    GeneratedData,
+    GeneratorConfigError,
+    StructuralGenerator,
+    UnknownDerivationError,
+    UnknownProviderError,
+    UnsatisfiableConstraintError,
+    derive_email,
+    register_derivation,
+)
+
+__all__ = [
+    "DerivationFn",
+    "FieldGenerationError",
+    "GeneratedData",
+    "GenerationFailure",
+    "GeneratorConfigError",
+    "LLMGenerationConfig",
+    "LLMGenerationError",
+    "LLMProvider",
+    "LiteLLMProvider",
+    "PromptContextError",
+    "ProviderAttempt",
+    "ProviderSpec",
+    "SemanticGenerator",
+    "StructuralGenerator",
+    "UnknownDerivationError",
+    "UnknownProviderError",
+    "UnsatisfiableConstraintError",
+    "build_prompt",
+    "derive_email",
+    "register_derivation",
+]

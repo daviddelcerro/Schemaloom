@@ -1,0 +1,410 @@
+"""Tests for deterministic structural generation."""
+
+from __future__ import annotations
+
+import unicodedata
+from datetime import datetime
+
+import pytest
+
+from sdg.generators.structural import (
+    StructuralGenerator,
+    UnknownDerivationError,
+    UnknownProviderError,
+    UnsatisfiableConstraintError,
+    register_derivation,
+)
+from sdg.schema import load_schema_from_dict
+
+
+# ---------------------------------------------------------------------------
+# Schema builders
+# ---------------------------------------------------------------------------
+
+
+def _person_schema(seed: int = 7, count: int = 5, extra_fields: dict | None = None) -> dict:
+    """Return a simple single-entity schema dict."""
+    fields = {
+        "person_id": {"generation_type": "faker", "provider": "uuid4"},
+        "full_name": {"generation_type": "faker", "provider": "name"},
+        "age": {"generation_type": "rule", "rule": "normal", "mean": 40, "std": 10},
+    }
+    if extra_fields:
+        fields.update(extra_fields)
+    return {
+        "name": "people",
+        "seed": seed,
+        "entities": {"person": {"count": count, "fields": fields}},
+    }
+
+
+def _relational_schema(person_count: int = 5, message_count: int = 50, seed: int = 11) -> dict:
+    """Return a two-entity schema with a `!=` relation constraint."""
+    return {
+        "name": "messages",
+        "seed": seed,
+        "entities": {
+            "person": {
+                "count": person_count,
+                "fields": {
+                    "person_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "full_name": {"generation_type": "faker", "provider": "name"},
+                },
+            },
+            "message": {
+                "count": message_count,
+                "relations": {
+                    "sender": {"entity": "person"},
+                    "recipient": {"entity": "person", "constraint": "!= sender"},
+                },
+                "fields": {
+                    "message_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "note": {
+                        "generation_type": "llm",
+                        "prompt": "Write a note from {sender.full_name}.",
+                        "context": ["sender.full_name"],
+                    },
+                },
+            },
+        },
+    }
+
+
+def _gen(schema_dict: dict, seed: int | None = None) -> StructuralGenerator:
+    return StructuralGenerator(load_schema_from_dict(schema_dict), seed=seed)
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility
+# ---------------------------------------------------------------------------
+
+
+def test_same_seed_is_byte_identical():
+    schema = _relational_schema()
+    assert _gen(schema).generate_all() == _gen(schema).generate_all()
+
+
+def test_generate_is_idempotent_across_calls():
+    gen = _gen(_relational_schema())
+    assert gen.generate_all() == gen.generate_all()
+
+
+def test_different_seeds_differ():
+    schema = _person_schema()
+    a = _gen(schema, seed=1).generate_all()
+    b = _gen(schema, seed=2).generate_all()
+    assert a != b
+
+
+def test_seed_isolation_when_adding_a_field():
+    """Adding a new field must not change the values of existing fields."""
+    base = _person_schema(seed=99, count=8)
+    extended = _person_schema(
+        seed=99,
+        count=8,
+        extra_fields={
+            "score": {"generation_type": "rule", "rule": "uniform", "low": 0, "high": 1}
+        },
+    )
+    base_rows = _gen(base).generate_all()["person"]
+    extended_rows = _gen(extended).generate_all()["person"]
+
+    for original, grown in zip(base_rows, extended_rows, strict=True):
+        for field in ("person_id", "full_name", "age"):
+            assert original[field] == grown[field]
+        assert "score" in grown  # the new field is present, but did not perturb others
+
+
+# ---------------------------------------------------------------------------
+# Distributions
+# ---------------------------------------------------------------------------
+
+
+def test_uniform_respects_bounds():
+    schema = _person_schema(
+        count=1000,
+        extra_fields={
+            "score": {"generation_type": "rule", "rule": "uniform", "low": -3, "high": 8}
+        },
+    )
+    rows = _gen(schema).generate_all()["person"]
+    assert all(-3 <= r["score"] < 8 for r in rows)
+
+
+def test_categorical_only_emits_declared_choices():
+    choices = ["red", "green", "blue"]
+    schema = _person_schema(
+        count=500,
+        extra_fields={
+            "colour": {
+                "generation_type": "rule",
+                "rule": "categorical",
+                "choices": choices,
+                "weights": [0.5, 0.3, 0.2],
+            }
+        },
+    )
+    rows = _gen(schema).generate_all()["person"]
+    seen = {r["colour"] for r in rows}
+    assert seen <= set(choices)
+    assert seen == set(choices)  # all choices appear over a large sample
+
+
+def test_normal_matches_requested_shape():
+    schema = _person_schema(
+        count=4000,
+        extra_fields={
+            "height": {"generation_type": "rule", "rule": "normal", "mean": 100, "std": 5}
+        },
+    )
+    values = [r["height"] for r in _gen(schema).generate_all()["person"]]
+    sample_mean = sum(values) / len(values)
+    assert abs(sample_mean - 100) < 1.0
+
+
+def test_datetime_respects_bounds_and_hours_peak_bias():
+    start = "2024-01-01T00:00:00"
+    end = "2024-06-30T23:59:59"
+    peak = [9, 10, 11]
+    schema = {
+        "name": "events",
+        "seed": 3,
+        "entities": {
+            "event": {
+                "count": 3000,
+                "fields": {
+                    "at": {
+                        "generation_type": "rule",
+                        "rule": "datetime_distribution",
+                        "start": start,
+                        "end": end,
+                        "hours_peak": peak,
+                    }
+                },
+            }
+        },
+    }
+    rows = _gen(schema).generate_all()["event"]
+    low = datetime.fromisoformat(start)
+    high = datetime.fromisoformat(end)
+    assert all(low <= r["at"] <= high for r in rows)
+
+    peak_fraction = sum(1 for r in rows if r["at"].hour in peak) / len(rows)
+    # Uniform would give 3/24 = 0.125; the peak weighting must lift this clearly.
+    assert peak_fraction > 0.30
+
+
+def test_datetime_weekday_bias_is_observable():
+    schema = {
+        "name": "events",
+        "seed": 5,
+        "entities": {
+            "event": {
+                "count": 3000,
+                "fields": {
+                    "at": {
+                        "generation_type": "rule",
+                        "rule": "datetime_distribution",
+                        "start": "2024-01-01T00:00:00",
+                        "end": "2024-12-31T23:59:59",
+                        # Only weekdays; weekend weight zero.
+                        "weekday_bias": [0.2, 0.2, 0.2, 0.2, 0.2, 0.0, 0.0],
+                    }
+                },
+            }
+        },
+    }
+    rows = _gen(schema).generate_all()["event"]
+    weekend = sum(1 for r in rows if r["at"].weekday() >= 5)
+    assert weekend == 0
+
+
+# ---------------------------------------------------------------------------
+# Derived fields
+# ---------------------------------------------------------------------------
+
+
+def _derived_email_schema(seed: int = 4, name: str = "Ana García") -> dict:
+    return {
+        "name": "contacts",
+        "seed": seed,
+        "entities": {
+            "person": {
+                "count": 3,
+                "fields": {
+                    "full_name": {
+                        "generation_type": "rule",
+                        "rule": "categorical",
+                        "choices": [name],
+                        "weights": [1.0],
+                    },
+                    "email": {
+                        "generation_type": "rule",
+                        "rule": "derived",
+                        "from": ["full_name"],
+                    },
+                },
+            }
+        },
+    }
+
+
+def test_derive_email_handles_accents_and_spaces():
+    rows = _gen(_derived_email_schema()).generate_all()["person"]
+    for row in rows:
+        local, _, domain = row["email"].partition("@")
+        assert local == "ana.garcia"
+        assert domain  # a real faker domain
+        # No non-ASCII survives normalisation.
+        assert row["email"] == unicodedata.normalize("NFKD", row["email"])
+        assert row["email"].isascii()
+
+
+def test_derive_email_is_deterministic_per_seed():
+    a = _gen(_derived_email_schema(seed=8)).generate_all()["person"]
+    b = _gen(_derived_email_schema(seed=8)).generate_all()["person"]
+    assert [r["email"] for r in a] == [r["email"] for r in b]
+
+
+def test_register_derivation_is_extensible():
+    register_derivation("shout", lambda row, fields, fake: str(row[fields[0]]).upper())
+    schema = {
+        "name": "loud",
+        "seed": 1,
+        "entities": {
+            "person": {
+                "count": 2,
+                "fields": {
+                    "full_name": {
+                        "generation_type": "rule",
+                        "rule": "categorical",
+                        "choices": ["quiet name"],
+                        "weights": [1.0],
+                    },
+                    "shout": {
+                        "generation_type": "rule",
+                        "rule": "derived",
+                        "from": ["full_name"],
+                    },
+                },
+            }
+        },
+    }
+    rows = _gen(schema).generate_all()["person"]
+    assert all(r["shout"] == "QUIET NAME" for r in rows)
+
+
+# ---------------------------------------------------------------------------
+# Relations
+# ---------------------------------------------------------------------------
+
+
+def test_foreign_keys_reference_existing_target_rows():
+    data = _gen(_relational_schema(person_count=6, message_count=200)).generate_all()
+    person_ids = {p["person_id"] for p in data["person"]}
+    for message in data["message"]:
+        assert message["sender"] in person_ids
+        assert message["recipient"] in person_ids
+
+
+def test_inequality_constraint_is_never_violated():
+    data = _gen(_relational_schema(person_count=4, message_count=500)).generate_all()
+    assert all(m["sender"] != m["recipient"] for m in data["message"])
+
+
+def test_unsatisfiable_inequality_raises_at_construction():
+    schema = _relational_schema(person_count=1, message_count=10)
+    with pytest.raises(UnsatisfiableConstraintError) as exc:
+        _gen(schema)
+    message = str(exc.value)
+    assert "recipient" in message
+    assert "sender" in message
+    assert "person" in message
+
+
+# ---------------------------------------------------------------------------
+# LLM fields and row shape
+# ---------------------------------------------------------------------------
+
+
+def test_llm_fields_are_none_and_keep_their_position():
+    data = _gen(_relational_schema()).generate_all()
+    message = data["message"][0]
+    keys = list(message)
+    # Relations first (declaration order), then fields in declaration order.
+    assert keys == ["sender", "recipient", "message_id", "note"]
+    assert message["note"] is None
+
+
+# ---------------------------------------------------------------------------
+# Batch iterator
+# ---------------------------------------------------------------------------
+
+
+def test_batch_iterator_matches_generate_all():
+    schema = _relational_schema(person_count=5, message_count=23)
+    gen = _gen(schema)
+    whole = gen.generate_all()
+
+    streamed: dict[str, list] = {name: [] for name in whole}
+    batch_sizes: dict[str, list[int]] = {name: [] for name in whole}
+    for entity, batch in gen.iter_batches(batch_size=7):
+        streamed[entity].extend(batch)
+        batch_sizes[entity].append(len(batch))
+
+    assert streamed == whole
+    # Batches never exceed the requested size.
+    assert all(size <= 7 for sizes in batch_sizes.values() for size in sizes)
+
+
+def test_batch_size_must_be_positive():
+    gen = _gen(_person_schema())
+    with pytest.raises(ValueError):
+        list(gen.iter_batches(batch_size=0))
+
+
+# ---------------------------------------------------------------------------
+# Fail-fast construction
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_faker_provider_fails_at_construction():
+    schema = _person_schema(
+        extra_fields={"weird": {"generation_type": "faker", "provider": "definitely_not_real"}}
+    )
+    with pytest.raises(UnknownProviderError):
+        _gen(schema)
+
+
+def test_unknown_derivation_fails_at_construction():
+    schema = {
+        "name": "x",
+        "seed": 1,
+        "entities": {
+            "person": {
+                "count": 2,
+                "fields": {
+                    "full_name": {"generation_type": "faker", "provider": "name"},
+                    "unregistered_kind": {
+                        "generation_type": "rule",
+                        "rule": "derived",
+                        "from": ["full_name"],
+                    },
+                },
+            }
+        },
+    }
+    with pytest.raises(UnknownDerivationError):
+        _gen(schema)
+
+
+def test_locale_aware_faker_is_deterministic():
+    schema = _person_schema()
+    schema["entities"]["person"]["fields"]["full_name"] = {
+        "generation_type": "faker",
+        "provider": "name",
+        "locale": "es_ES",
+    }
+    a = _gen(schema).generate_all()["person"]
+    b = _gen(schema).generate_all()["person"]
+    assert [r["full_name"] for r in a] == [r["full_name"] for r in b]
