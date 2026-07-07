@@ -139,7 +139,26 @@ class _RuleBase(_Base):
     generation_type: Literal["rule"]
 
 
-class NormalRule(_RuleBase):
+class _NumericRule(_RuleBase):
+    """Common base for continuous numeric distribution rules.
+
+    A numeric rule samples a real number by default. Declaring ``dtype: int`` makes
+    the generator emit whole numbers (e.g. an ``age`` that must never be
+    ``55.66``), rounded according to ``round``.
+
+    Attributes:
+        dtype: Output numeric type. ``"float"`` (default) keeps full precision;
+            ``"int"`` rounds every sample to a whole number.
+        round: Rounding mode applied only when ``dtype`` is ``"int"``. ``"nearest"``
+            (default) rounds to the closest integer; ``"floor"``/``"ceil"`` request
+            directed rounding. Ignored for ``"float"``.
+    """
+
+    dtype: Literal["int", "float"] = "float"
+    round: Literal["nearest", "floor", "ceil"] = "nearest"
+
+
+class NormalRule(_NumericRule):
     """A value drawn from a normal (Gaussian) distribution."""
 
     rule: Literal["normal"]
@@ -154,7 +173,7 @@ class NormalRule(_RuleBase):
         return value
 
 
-class UniformRule(_RuleBase):
+class UniformRule(_NumericRule):
     """A value drawn from a continuous uniform distribution over ``[low, high)``."""
 
     rule: Literal["uniform"]

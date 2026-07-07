@@ -11,14 +11,16 @@ entities:
       full_name:
         generation_type: faker
         provider: name
-      email_address:
-        generation_type: faker
-        provider: email
+      email:
+        generation_type: rule
+        rule: derived
+        from: [full_name]
       age:
         generation_type: rule
         rule: normal
         mean: 42
         std: 12
+        dtype: int
       department:
         generation_type: rule
         rule: categorical

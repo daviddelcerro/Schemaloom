@@ -125,8 +125,14 @@ def derive_email(row: Mapping[str, Any], from_fields: Sequence[str], fake: Faker
     """Derive a plausible email address from a name-like source field.
 
     The first entry of ``from_fields`` is treated as the source name. The local
-    part is a slug of that name (accents and spaces normalised); the domain comes
-    from the (seeded) Faker instance, so the result is deterministic.
+    part is a deterministic slug of that name (accents stripped, spaces joined by
+    ``"."``); the domain comes from Faker's free-email-provider list, so the whole
+    address is a pure function of the name value and the seeded Faker instance.
+
+    The domain source is ``free_email_domain`` (e.g. ``"gmail.com"``) rather than a
+    fabricated corporate domain because the field models a personal email address;
+    ``domain_name`` would invent unrelated company domains that read oddly next to a
+    person's name.
 
     Args:
         row: The partially generated row, providing the source field's value.
@@ -134,11 +140,11 @@ def derive_email(row: Mapping[str, Any], from_fields: Sequence[str], fake: Faker
         fake: A seeded Faker instance used for the domain.
 
     Returns:
-        An email address such as ``"ana.garcia@example.com"``.
+        An email address such as ``"ana.garcia@gmail.com"``.
     """
     source = str(row[from_fields[0]])
     local = _slugify_name(source) or "user"
-    return f"{local}@{fake.domain_name()}"
+    return f"{local}@{fake.free_email_domain()}"
 
 
 register_derivation("email", derive_email)
@@ -217,6 +223,24 @@ def _normalized_weights(weights: Sequence[float]) -> np.ndarray:
     """Return ``weights`` as an array summing to exactly 1 (validated upstream)."""
     array = np.asarray(weights, dtype=float)
     return array / array.sum()
+
+
+def _numeric_caster(field: NormalRule | UniformRule) -> Callable[[float], float | int]:
+    """Return a post-sampling cast for a numeric rule honouring ``dtype``/``round``.
+
+    The cast is applied *after* the RNG draw, so it never changes the random stream:
+    integer output stays as deterministic as float output for a given seed. Nearest
+    rounding uses :func:`numpy.rint` (round-half-to-even), matching Python's built-in
+    ``round``; ``floor``/``ceil`` are only reachable when a field opts into directed
+    rounding explicitly.
+    """
+    if field.dtype != "int":
+        return float
+    if field.round == "floor":
+        return lambda value: int(np.floor(value))
+    if field.round == "ceil":
+        return lambda value: int(np.ceil(value))
+    return lambda value: int(np.rint(value))
 
 
 # ---------------------------------------------------------------------------
@@ -476,9 +500,11 @@ class StructuralGenerator:
         rng = np.random.default_rng(seq)
 
         if isinstance(field, NormalRule):
-            return lambda row: float(rng.normal(field.mean, field.std))
+            cast = _numeric_caster(field)
+            return lambda row: cast(rng.normal(field.mean, field.std))
         if isinstance(field, UniformRule):
-            return lambda row: float(rng.uniform(field.low, field.high))
+            cast = _numeric_caster(field)
+            return lambda row: cast(rng.uniform(field.low, field.high))
         if isinstance(field, CategoricalRule):
             probabilities = _normalized_weights(field.weights)
             choices = list(field.choices)

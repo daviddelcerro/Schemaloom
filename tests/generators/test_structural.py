@@ -162,6 +162,66 @@ def test_normal_matches_requested_shape():
     assert abs(sample_mean - 100) < 1.0
 
 
+def test_normal_int_dtype_yields_whole_numbers_respecting_shape():
+    schema = _person_schema(
+        count=4000,
+        extra_fields={
+            "age": {
+                "generation_type": "rule",
+                "rule": "normal",
+                "mean": 42,
+                "std": 12,
+                "dtype": "int",
+            }
+        },
+    )
+    ages = [r["age"] for r in _gen(schema).generate_all()["person"]]
+    # Every sampled value is an exact integer, never a float such as 55.66.
+    assert all(isinstance(a, int) for a in ages)
+    # Rounding to nearest must not shift the distribution's centre.
+    assert abs(sum(ages) / len(ages) - 42) < 1.0
+
+
+def test_uniform_int_dtype_yields_whole_numbers_within_bounds():
+    schema = _person_schema(
+        count=2000,
+        extra_fields={
+            "score": {
+                "generation_type": "rule",
+                "rule": "uniform",
+                "low": 0,
+                "high": 10,
+                "dtype": "int",
+            }
+        },
+    )
+    scores = [r["score"] for r in _gen(schema).generate_all()["person"]]
+    assert all(isinstance(s, int) for s in scores)
+    # Round-to-nearest of a [0, 10) draw stays within [0, 10].
+    assert all(0 <= s <= 10 for s in scores)
+    assert {s for s in scores} - set(range(11)) == set()
+
+
+def test_uniform_int_dtype_floor_never_rounds_up():
+    schema = _person_schema(
+        count=2000,
+        extra_fields={
+            "score": {
+                "generation_type": "rule",
+                "rule": "uniform",
+                "low": 0,
+                "high": 10,
+                "dtype": "int",
+                "round": "floor",
+            }
+        },
+    )
+    scores = [r["score"] for r in _gen(schema).generate_all()["person"]]
+    assert all(isinstance(s, int) for s in scores)
+    # Flooring a [0, 10) draw can never reach 10.
+    assert all(0 <= s <= 9 for s in scores)
+
+
 def test_datetime_respects_bounds_and_hours_peak_bias():
     start = "2024-01-01T00:00:00"
     end = "2024-06-30T23:59:59"
@@ -249,12 +309,22 @@ def _derived_email_schema(seed: int = 4, name: str = "Ana García") -> dict:
     }
 
 
-def test_derive_email_handles_accents_and_spaces():
-    rows = _gen(_derived_email_schema()).generate_all()["person"]
+@pytest.mark.parametrize(
+    ("name", "expected_local"),
+    [
+        ("Ana García", "ana.garcia"),
+        ("José Martínez", "jose.martinez"),
+        ("Katherine Valdez", "katherine.valdez"),
+    ],
+)
+def test_derive_email_local_part_is_built_from_the_source_name(name, expected_local):
+    """The derived email must correspond to the name, not be an unrelated address."""
+    rows = _gen(_derived_email_schema(name=name)).generate_all()["person"]
     for row in rows:
         local, _, domain = row["email"].partition("@")
-        assert local == "ana.garcia"
-        assert domain  # a real faker domain
+        # Correspondence, not merely a valid-email shape: the local part is the name.
+        assert local == expected_local
+        assert domain  # a real (free-provider) faker domain
         # No non-ASCII survives normalisation.
         assert row["email"] == unicodedata.normalize("NFKD", row["email"])
         assert row["email"].isascii()
