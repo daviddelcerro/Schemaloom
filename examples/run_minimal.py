@@ -8,7 +8,7 @@ Default provider is **Ollama**, which runs locally and needs no API key — star
 first (e.g. ``ollama serve`` with a model pulled: ``ollama pull llama3``). Swapping
 to a hosted provider is a one-line change to ``PROVIDER_CONFIG`` below (set
 ``provider``/``model`` to e.g. ``"openai"``/``"gpt-4o-mini"``, ``"anthropic"``/
-``"claude-3-5-sonnet-latest"``, or ``"gemini"``/``"gemini-1.5-flash"``); the key is
+``"claude-5-sonnet-latest"``, or ``"gemini"``/``"gemini-3.5-flash"``); the key is
 read by litellm from its standard environment variable and never handled here.
 
 Run from the repo root::
