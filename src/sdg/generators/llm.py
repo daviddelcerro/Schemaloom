@@ -338,6 +338,68 @@ class SemanticGenerator:
                     )
                 yield ename, batch
 
+    # -- single-field regeneration (curation retry path) -----------------
+
+    def relation_index(
+        self, structural: GeneratedData
+    ) -> dict[str, dict[Any, dict[str, Any]]]:
+        """Build the identifying-value index used to resolve relation targets.
+
+        Exposed so curation can build the index once per batch and reuse it across
+        per-field regeneration and consistency checks.
+
+        Args:
+            structural: The structural view to index (entities to their rows).
+
+        Returns:
+            Per-entity maps from a row's identifying value to the row itself.
+        """
+        return self._build_indexes(structural)
+
+    def related_rows(
+        self,
+        entity_name: str,
+        row: dict[str, Any],
+        index: dict[str, dict[Any, dict[str, Any]]],
+    ) -> dict[str, dict[str, Any]]:
+        """Resolve, per relation, the target row ``row`` points at, using ``index``."""
+        return self._related_rows(entity_name, row, index)
+
+    async def regenerate_field(
+        self,
+        entity_name: str,
+        row: dict[str, Any],
+        field_name: str,
+        related_rows: dict[str, dict[str, Any]],
+    ) -> str:
+        """Regenerate a single ``llm`` field of one row in place and return its value.
+
+        This is the curation retry path: when a field's value is rejected, only that
+        field is regenerated (its structural context is unchanged), reusing the same
+        provider retry/fallback machinery as bulk generation. The row is mutated in
+        place, mirroring :meth:`generate_all`.
+
+        Args:
+            entity_name: The entity the row belongs to.
+            row: The row whose field is regenerated (mutated in place).
+            field_name: The ``llm`` field to regenerate.
+            related_rows: The row's resolved relation targets (from
+                :meth:`related_rows`), used to build the prompt.
+
+        Returns:
+            The freshly generated value (also written to ``row[field_name]``).
+
+        Raises:
+            FieldGenerationError: If every provider and retry is exhausted.
+        """
+        field_def = self.schema.entities[entity_name].fields[field_name]
+        assert isinstance(field_def, LLMField)  # curation only regenerates llm fields
+        prompt = build_prompt(field_def, row, related_rows)
+        semaphore = asyncio.Semaphore(self.config.max_concurrency)
+        value = await self._generate_field(entity_name, 0, field_name, prompt, semaphore)
+        row[field_name] = value
+        return value
+
     # -- internal helpers -------------------------------------------------
 
     def _build_indexes(self, structural: GeneratedData) -> dict[str, dict[Any, dict[str, Any]]]:

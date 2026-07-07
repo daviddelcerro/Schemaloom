@@ -55,15 +55,29 @@ class ContextRef(_Base):
         relation: The relation hop name, or ``None`` for a same-entity reference.
         field: The referenced field name.
         raw: The original, unparsed reference string (kept for error messages).
+        consistency_anchor: When true, curation's consistency check treats the
+            referenced value as an anchor that must appear (at least partially) in the
+            generated text. Defaults false; a reference whose field name contains
+            ``"name"`` is also treated as an anchor by the rule-based checker.
     """
 
     relation: Optional[str] = None
     field: str
     raw: str
+    consistency_anchor: bool = False
 
     @model_validator(mode="before")
     @classmethod
     def _parse(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            # Dict form may omit ``raw``; synthesise it from relation/field so prompt
+            # interpolation, which keys off ``raw``, still works.
+            if not value.get("raw"):
+                relation = value.get("relation")
+                field = value.get("field", "")
+                synthesized = f"{relation}.{field}" if relation else field
+                value = {**value, "raw": synthesized}
+            return value
         if not isinstance(value, str):
             return value
         raw = value.strip()
@@ -264,11 +278,16 @@ class LLMField(_Base):
         generation_type: Always ``"llm"``.
         prompt: A non-empty prompt template.
         context: A non-empty list of parsed context references.
+        single_line: When true, curation rejects generated text that contains a
+            literal newline. Defaults false; set it for fields that are single-line by
+            nature (e.g. an email ``subject``), which a chat-tuned model may otherwise
+            pad with embedded line breaks.
     """
 
     generation_type: Literal["llm"]
     prompt: str
     context: list[ContextRef] = Field(min_length=1)
+    single_line: bool = False
 
     @field_validator("prompt")
     @classmethod

@@ -1,12 +1,15 @@
-"""End-to-end tests for the minimal, curation-free pipeline.
+"""End-to-end tests for the full pipeline, including the curation stage.
 
-The LLM provider is always mocked — no network access, no API keys. Structural
-output is deterministic, so the files the pipeline writes must carry exactly the
-structural fields :class:`StructuralGenerator` produces for the same seed.
+The LLM provider is always a stub — no network, no API keys. The embedding model is
+also stubbed (:class:`_HashEmbeddingModel`): it maps each distinct string to its own
+orthogonal one-hot vector, so semantic dedup/diversity behave as *exact*-match here.
+That keeps the pipeline deterministic and offline while still exercising the real
+curation control flow (validation, dedup, consistency, regeneration, discard).
 
-The fixture schema mirrors ``examples/schemas/emails.yaml``: a structural-only
-target entity (``user``) and a leaf entity (``post``) that carries the ``llm``
-field and a relation into the target.
+The fixture schema mirrors ``examples/schemas/emails.yaml``: a structural-only target
+entity (``user``) and a leaf entity (``post``) with the ``llm`` ``body`` field and a
+relation into the target. ``body``'s prompt embeds the unique ``post_id`` so distinct
+posts produce distinct text (no spurious dedup collisions on the happy path).
 """
 
 from __future__ import annotations
@@ -15,8 +18,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
+from sdg.curation.dedup import SemanticDeduplicator
+from sdg.curation.diversity import DiversityAnalyzer
 from sdg.generators.llm import LLMGenerationConfig
 from sdg.generators.structural import StructuralGenerator
 from sdg.pipeline import generate_dataset
@@ -42,50 +48,87 @@ _SCHEMA: dict[str, Any] = {
                 "post_id": {"generation_type": "faker", "provider": "uuid4"},
                 "body": {
                     "generation_type": "llm",
-                    "prompt": "Post by {author.full_name}.",
-                    "context": ["author.full_name"],
+                    "prompt": "Post {post_id} by {author.full_name}.",
+                    "context": ["post_id", "author.full_name"],
                 },
             },
         },
     },
 }
 
-# Structural field names per entity (everything except the ``llm`` fields), used to
-# assert the exported files match pure structural generation.
 _STRUCTURAL_FIELDS = {
     "user": ["user_id", "full_name"],
     "post": ["author", "post_id"],
 }
 
 
-class EchoProvider:
-    """Returns the prompt it received; enough to fill ``llm`` fields deterministically."""
+class _HashEmbeddingModel:
+    """Maps each distinct string to its own orthogonal one-hot vector.
 
-    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
-        return prompt
-
-
-class FailForOneNameProvider:
-    """Fails whenever the prompt mentions one specific person, succeeds otherwise.
-
-    Failing on prompt *content* (not call count) makes the failure deterministic and
-    tied to specific rows, so the row-by-row fallback re-fails the same rows.
+    Identical strings collide (cosine 1.0); distinct strings are orthogonal (cosine
+    0.0). This makes embedding-based curation behave as exact-match, which is what the
+    deterministic pipeline assertions rely on.
     """
 
-    def __init__(self, doomed_name: str) -> None:
-        self._doomed = doomed_name
+    _DIM = 512
+
+    def __init__(self) -> None:
+        self._index: dict[str, int] = {}
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        matrix = np.zeros((len(texts), self._DIM), dtype=np.float64)
+        for row, text in enumerate(texts):
+            idx = self._index.setdefault(text, len(self._index))
+            matrix[row, idx % self._DIM] = 1.0
+        return matrix
+
+
+class EchoProvider:
+    """Returns the prompt it received; fills ``body`` deterministically and cleanly."""
 
     async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
-        if self._doomed in prompt:
-            raise RuntimeError("provider refused this prompt")
         return prompt
 
 
-def _config() -> LLMGenerationConfig:
+class EmptyProvider:
+    """Always returns an empty string: every value fails the validation gate."""
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        return ""
+
+
+class GenericProvider:
+    """Returns text that never mentions the author: every value fails consistency."""
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        return "A generic announcement about nothing in particular."
+
+
+class MetaThenCleanProvider:
+    """Leaks chat meta-commentary the first time it sees a prompt, then answers clean.
+
+    The first fill of a field trips the validation gate; the single-field regeneration
+    (same prompt) then returns clean text, so the row is accepted after exactly one
+    retry. ``calls`` records every provider invocation for assertion.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self._seen: set[str] = set()
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.calls += 1
+        if prompt not in self._seen:
+            self._seen.add(prompt)
+            return "Sure, here you go: " + prompt
+        return prompt
+
+
+def _config(max_retries: int = 0) -> LLMGenerationConfig:
     return LLMGenerationConfig(
         provider="openai",
         model="gpt-4o-mini",
-        max_retries=0,
+        max_retries=max_retries,
         retry_base_delay_seconds=0.0,
     )
 
@@ -102,11 +145,18 @@ def _read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
-def test_happy_path_writes_files_with_expected_rows_and_structural_fields(
-    tmp_path: Path,
-) -> None:
+def _curation_kwargs(model: _HashEmbeddingModel) -> dict[str, Any]:
+    """Wire the stub embedding model into both embedding-based curation components."""
+    return {
+        "deduplicator": SemanticDeduplicator(model=model),
+        "diversity_analyzer": DiversityAnalyzer(model=model),
+    }
+
+
+def test_happy_path_delivers_all_rows_and_reports_diversity(tmp_path: Path) -> None:
     schema_path = _write_schema(tmp_path)
     out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
 
     summary = generate_dataset(
         schema_path,
@@ -115,15 +165,18 @@ def test_happy_path_writes_files_with_expected_rows_and_structural_fields(
         provider_config=_config(),
         provider=EchoProvider(),
         batch_size=3,  # forces multiple batches per entity
+        **_curation_kwargs(model),
     )
 
-    # Files exist, one per entity.
-    user_rows = _read_jsonl(out_dir / "user.jsonl")
-    post_rows = _read_jsonl(out_dir / "post.jsonl")
-
-    # Right number of rows per entity.
+    # Everything requested is delivered; nothing discarded.
+    assert summary.rows_requested == {"user": 5, "post": 8}
     assert summary.rows_per_entity == {"user": 5, "post": 8}
     assert summary.total_rows == 13
+    assert summary.discard_count == 0
+    assert summary.failure_count == 0
+
+    user_rows = _read_jsonl(out_dir / "user.jsonl")
+    post_rows = _read_jsonl(out_dir / "post.jsonl")
     assert len(user_rows) == 5
     assert len(post_rows) == 8
 
@@ -134,47 +187,134 @@ def test_happy_path_writes_files_with_expected_rows_and_structural_fields(
             for field_name in _STRUCTURAL_FIELDS[entity]:
                 assert produced[field_name] == expected[field_name]
 
-    # The llm field was filled (not left None) and reflects the row's relation context.
+    # The llm field is filled and reflects its relation context.
     users_by_id = {u["user_id"]: u for u in user_rows}
     for post in post_rows:
         author = users_by_id[post["author"]]
-        assert post["body"] == f"Post by {author['full_name']}."
+        assert post["body"] == f"Post {post['post_id']} by {author['full_name']}."
 
-    # Happy path: no failures.
-    assert summary.failure_count == 0
-    assert summary.failures == []
+    # Diversity is always reported, even though nothing was rejected.
+    assert any(m.entity == "post" and m.field == "body" for m in summary.diversity)
+    assert "delivered" in summary.format_summary()
 
 
-def test_provider_failure_for_one_row_is_reported_not_swallowed(tmp_path: Path) -> None:
+def test_validation_failures_discard_rows_and_are_reported(tmp_path: Path) -> None:
     schema_path = _write_schema(tmp_path)
     out_dir = tmp_path / "out"
-
-    # Pick a real generated author name so every post by that author fails and the
-    # count is known in advance.
-    reference = StructuralGenerator(load_schema(schema_path), seed=_SEED).generate_all()
-    doomed_name = reference["user"][0]["full_name"]
-    doomed_ids = {u["user_id"] for u in reference["user"] if u["full_name"] == doomed_name}
-    expected_failures = sum(1 for p in reference["post"] if p["author"] in doomed_ids)
-    assert expected_failures >= 1, "fixture must produce at least one doomed post"
+    model = _HashEmbeddingModel()
 
     summary = generate_dataset(
         schema_path,
         out_dir,
         seed=_SEED,
-        provider_config=_config(),
-        provider=FailForOneNameProvider(doomed_name),
+        provider_config=_config(max_retries=0),  # no retries: fail once -> discard
+        provider=EmptyProvider(),
         batch_size=3,
+        **_curation_kwargs(model),
     )
 
-    # The failures are surfaced, not hidden, and correctly attributed.
-    assert summary.failure_count == expected_failures
-    assert summary.failure_count >= 1
-    assert all(f.entity == "post" and f.field == "body" for f in summary.failures)
+    # Every post is discarded on the validation gate; users (no llm field) survive.
+    assert summary.rows_requested == {"user": 5, "post": 8}
+    assert summary.rows_per_entity == {"user": 5, "post": 0}
+    assert summary.discard_count == 8
+    assert summary.discards_by_check("post") == {"validation": 8}
+    assert all(d.check == "validation" and d.field == "body" for d in summary.discards)
 
-    # Every row is still written; the failed field is left None (never a placeholder).
+    # Discarded rows are never exported: the post file is not written at all.
+    assert not (out_dir / "post.jsonl").exists()
+    assert len(_read_jsonl(out_dir / "user.jsonl")) == 5
+
+
+def test_consistency_failures_discard_rows_and_are_reported(tmp_path: Path) -> None:
+    schema_path = _write_schema(tmp_path)
+    out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
+
+    summary = generate_dataset(
+        schema_path,
+        out_dir,
+        seed=_SEED,
+        provider_config=_config(max_retries=0),
+        provider=GenericProvider(),
+        batch_size=4,
+        **_curation_kwargs(model),
+    )
+
+    # Text never mentions the author -> the consistency gate rejects every post.
+    assert summary.rows_per_entity["post"] == 0
+    assert summary.discards_by_check("post") == {"consistency": 8}
+    assert not (out_dir / "post.jsonl").exists()
+
+
+def test_regeneration_recovers_rows_within_retry_budget(tmp_path: Path) -> None:
+    schema_path = _write_schema(tmp_path)
+    out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
+    provider = MetaThenCleanProvider()
+
+    summary = generate_dataset(
+        schema_path,
+        out_dir,
+        seed=_SEED,
+        provider_config=_config(max_retries=2),  # budget covers the single retry needed
+        provider=provider,
+        batch_size=3,
+        **_curation_kwargs(model),
+    )
+
+    # The first fill leaks meta-commentary; one regeneration per post recovers it.
+    assert summary.rows_per_entity == {"user": 5, "post": 8}
+    assert summary.discard_count == 0
+    # 8 initial fills + 8 single-field regenerations.
+    assert provider.calls == 16
+
     post_rows = _read_jsonl(out_dir / "post.jsonl")
     assert len(post_rows) == 8
-    doomed_posts = [p for p in post_rows if p["author"] in doomed_ids]
-    assert doomed_posts and all(p["body"] is None for p in doomed_posts)
-    healthy_posts = [p for p in post_rows if p["author"] not in doomed_ids]
-    assert all(p["body"] is not None for p in healthy_posts)
+    assert all(not p["body"].startswith("Sure") for p in post_rows)
+
+
+def test_provider_exhaustion_discards_row_after_retries(tmp_path: Path) -> None:
+    schema_path = _write_schema(tmp_path)
+    out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
+
+    # Pick a real generated author name so posts by that author fail generation, are
+    # regenerated (also failing), and are ultimately discarded — never exported.
+    reference = StructuralGenerator(load_schema(schema_path), seed=_SEED).generate_all()
+    doomed_name = reference["user"][0]["full_name"]
+    doomed_ids = {u["user_id"] for u in reference["user"] if u["full_name"] == doomed_name}
+    doomed_posts = sum(1 for p in reference["post"] if p["author"] in doomed_ids)
+    assert doomed_posts >= 1, "fixture must produce at least one doomed post"
+
+    summary = generate_dataset(
+        schema_path,
+        out_dir,
+        seed=_SEED,
+        provider_config=_config(max_retries=1),
+        provider=_FailForOneNameProvider(doomed_name),
+        batch_size=3,
+        **_curation_kwargs(model),
+    )
+
+    # Generation failure is surfaced, and the unrecoverable rows are discarded, so the
+    # delivered count is below the requested count — never a placeholder-filled row.
+    assert summary.failure_count >= 1
+    assert summary.rows_per_entity["post"] == 8 - doomed_posts
+    assert summary.discards_by_check("post") == {"validation": doomed_posts}
+
+    post_rows = _read_jsonl(out_dir / "post.jsonl")
+    assert len(post_rows) == 8 - doomed_posts
+    exported_authors = {p["author"] for p in post_rows}
+    assert exported_authors.isdisjoint(doomed_ids)
+
+
+class _FailForOneNameProvider:
+    """Fails whenever the prompt mentions one specific person, succeeds otherwise."""
+
+    def __init__(self, doomed_name: str) -> None:
+        self._doomed = doomed_name
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        if self._doomed in prompt:
+            raise RuntimeError("provider refused this prompt")
+        return prompt

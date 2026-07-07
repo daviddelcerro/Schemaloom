@@ -1,25 +1,26 @@
-"""Minimal end-to-end generation pipeline: schema in, files out.
+"""End-to-end generation pipeline: schema in, curated files out.
 
-This is the intermediate, **curation-free** milestone of the pipeline. It wires
-together the layers that already exist — schema loading, structural generation,
-semantic (LLM) generation, and export — into a single streaming loop, with an
-explicit marker where the curation stage will later slot in.
-
-Order of operations, batch by batch:
+This wires the layers into one streaming loop. Order of operations, batch by batch:
 
 1. :class:`~sdg.generators.structural.StructuralGenerator` produces a batch of rows
    for one entity (deterministic given the seed), with ``llm`` fields left ``None``.
-2. :class:`~sdg.generators.llm.SemanticGenerator` fills that batch's ``llm`` fields,
-   using the row's already-generated structural values (and related rows) as context.
-3. (future) curation accepts/rejects/regenerates rows.
-4. :class:`~sdg.exporters.jsonl.JsonlExporter` appends the completed batch to disk.
+2. :class:`~sdg.generators.llm.SemanticGenerator` fills that batch's ``llm`` fields
+   from the row's already-generated structural values (and related rows).
+3. **Curation** accepts, regenerates, or discards each row (see below).
+4. :class:`~sdg.exporters.jsonl.JsonlExporter` appends only the accepted rows.
 
-Because there is no curation yet, every generated row is exported as produced —
-duplicates, low-diversity rows, and all. Semantic-generation failures are **not**
-swallowed: a field that exhausts all providers is recorded as a
-:class:`~sdg.generators.llm.GenerationFailure` in the returned
-:class:`GenerationSummary`, its ``llm`` value left ``None``, and generation
-continues so one bad row never aborts the whole run.
+Curation, per ``llm`` field of each row, runs three gates cheapest-first — field
+:mod:`~sdg.curation.validation` -> embedding :mod:`~sdg.curation.dedup` ->
+:mod:`~sdg.curation.consistency` — and fails fast on the first that rejects. A
+rejected field is regenerated *on its own* up to ``provider_config.max_retries``
+times (the retry budget the semantic layer already exposes). If a field still fails
+after its retries, the **whole row is discarded**, and the discard is recorded with
+entity, row identifier, field, gate, and reason. Diversity
+(:mod:`~sdg.curation.diversity`) is measured per accepted batch and reported for
+every ``(entity, field)`` — it never rejects rows.
+
+The returned :class:`GenerationSummary` reports rows requested vs delivered, the
+discard breakdown by gate, and the diversity metrics.
 
 The semantic layer is async; this module drives it with :func:`asyncio.run` (the
 project depends on no pytest-asyncio plugin), matching the LLM tests.
@@ -28,10 +29,15 @@ project depends on no pytest-asyncio plugin), matching the LLM tests.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Union
+from typing import Any, Optional, Union
 
+from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
+from .curation.dedup import EmbeddingModel, SemanticDeduplicator
+from .curation.diversity import DiversityAnalyzer, DiversityMetrics
+from .curation.validation import FieldValidator
 from .exporters.jsonl import JsonlExporter
 from .generators.llm import (
     FieldGenerationError,
@@ -42,9 +48,36 @@ from .generators.llm import (
 )
 from .generators.structural import GeneratedData, StructuralGenerator
 from .schema.loader import load_schema
-from .schema.models import Schema
+from .schema.models import LLMField, Schema
 
 _DEFAULT_BATCH_SIZE = 50
+
+_logger = logging.getLogger(__name__)
+
+# The curation gates, cheapest-first; also the vocabulary for the discard breakdown.
+_CHECK_VALIDATION = "validation"
+_CHECK_DEDUP = "dedup"
+_CHECK_CONSISTENCY = "consistency"
+
+
+@dataclass(frozen=True)
+class DiscardRecord:
+    """One row discarded because a field could not pass curation within its retries.
+
+    Attributes:
+        entity: The discarded row's entity.
+        row_id: The row's identifying value (its first declared field), for the log.
+        field: The ``llm`` field whose final failure caused the discard.
+        check: Which gate failed last — ``"validation"``, ``"dedup"`` or
+            ``"consistency"``.
+        reason: The gate's specific failure reason.
+    """
+
+    entity: str
+    row_id: Any
+    field: str
+    check: str
+    reason: str
 
 
 @dataclass
@@ -53,25 +86,120 @@ class GenerationSummary:
 
     Attributes:
         output_dir: Directory the per-entity ``.jsonl`` files were written to.
-        rows_per_entity: Number of rows generated (and exported) for each entity.
-        failures: One entry per ``llm`` field that exhausted every provider. Empty
-            on a fully successful run. Surfaced plainly here because there is no
-            curation stage yet to regenerate the offending rows.
+        rows_requested: Rows asked for per entity (the schema's ``count``).
+        rows_per_entity: Rows actually delivered (accepted and exported) per entity.
+            This differs from ``rows_requested`` whenever curation discarded rows.
+        failures: One entry per ``llm`` field that exhausted every provider during
+            generation. Distinct from ``discards``, which are quality rejections.
+        discards: One entry per row curation discarded after exhausting retries.
+        diversity: Per accepted ``(entity, field)`` batch diversity metrics —
+            informational, always reported, never a cause of rejection.
     """
 
     output_dir: Path
+    rows_requested: dict[str, int]
     rows_per_entity: dict[str, int]
     failures: list[GenerationFailure] = field(default_factory=list)
+    discards: list[DiscardRecord] = field(default_factory=list)
+    diversity: list[DiversityMetrics] = field(default_factory=list)
+
+    @property
+    def rows_delivered(self) -> dict[str, int]:
+        """Alias for ``rows_per_entity``: rows accepted and exported per entity."""
+        return self.rows_per_entity
 
     @property
     def total_rows(self) -> int:
-        """Total rows generated across every entity."""
+        """Total rows delivered across every entity."""
         return sum(self.rows_per_entity.values())
+
+    @property
+    def total_requested(self) -> int:
+        """Total rows requested across every entity."""
+        return sum(self.rows_requested.values())
 
     @property
     def failure_count(self) -> int:
         """Number of ``llm`` fields that could not be generated by any provider."""
         return len(self.failures)
+
+    @property
+    def discard_count(self) -> int:
+        """Number of rows discarded by curation after exhausting retries."""
+        return len(self.discards)
+
+    def discards_by_check(self, entity: Optional[str] = None) -> dict[str, int]:
+        """Count discards per failing gate, optionally scoped to one entity.
+
+        Args:
+            entity: Restrict the count to this entity; ``None`` counts every entity.
+
+        Returns:
+            A mapping of gate name to the number of rows whose final failure was that
+            gate. Gates with no discards are omitted.
+        """
+        counts: dict[str, int] = {}
+        for record in self.discards:
+            if entity is not None and record.entity != entity:
+                continue
+            counts[record.check] = counts.get(record.check, 0) + 1
+        return counts
+
+    def format_summary(self) -> str:
+        """Render a short, human-readable terminal report (not a dict dump)."""
+        lines = [f"Run summary — output: {self.output_dir}"]
+        for entity in self.rows_requested:
+            requested = self.rows_requested[entity]
+            delivered = self.rows_per_entity.get(entity, 0)
+            marker = "" if delivered == requested else "  <-- fewer than requested"
+            lines.append(f"  {entity}: {delivered}/{requested} rows delivered{marker}")
+            by_check = self.discards_by_check(entity)
+            if by_check:
+                breakdown = ", ".join(f"{gate}={n}" for gate, n in sorted(by_check.items()))
+                lines.append(f"      discarded {sum(by_check.values())} ({breakdown})")
+        if self.failures:
+            lines.append(f"  generation failures (providers exhausted): {self.failure_count}")
+        flagged = [m for m in self.diversity if m.low_diversity]
+        if self.diversity:
+            lines.append("  diversity (mean pairwise cosine similarity):")
+            for metric in self.diversity:
+                flag = "  LOW-DIVERSITY" if metric.low_diversity else ""
+                lines.append(
+                    f"      {metric.entity}.{metric.field}: mean={metric.mean_similarity:.3f} "
+                    f"median={metric.median_similarity:.3f} (n={metric.count}){flag}"
+                )
+        if flagged:
+            lines.append(f"  {len(flagged)} low-diversity batch(es) flagged for review")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.format_summary()
+
+
+# ---------------------------------------------------------------------------
+# Curation intermediate results (internal to this module)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _FieldOutcome:
+    """Result of curating one field: accepted (with embedding) or the final failure."""
+
+    ok: bool
+    embedding: Any = None
+    check: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class _RowOutcome:
+    """Result of curating one row: accepted (with per-field embeddings) or discarded."""
+
+    ok: bool
+    embeddings: dict[str, Any] = field(default_factory=dict)
+    field: str = ""
+    check: str = ""
+    reason: str = ""
 
 
 def generate_dataset(
@@ -82,8 +210,13 @@ def generate_dataset(
     provider_config: LLMGenerationConfig,
     provider: Union[LLMProvider, None] = None,
     batch_size: int = _DEFAULT_BATCH_SIZE,
+    validator: Union[FieldValidator, None] = None,
+    deduplicator: Union[SemanticDeduplicator, None] = None,
+    consistency_checker: Union[ConsistencyChecker, None] = None,
+    diversity_analyzer: Union[DiversityAnalyzer, None] = None,
+    embedding_model: Union[EmbeddingModel, None] = None,
 ) -> GenerationSummary:
-    """Generate a dataset from a schema file and write it to disk, without curation.
+    """Generate a curated dataset from a schema file and write it to disk.
 
     Args:
         schema_path: Path to the YAML/JSON schema file.
@@ -92,14 +225,26 @@ def generate_dataset(
         seed: Overrides the schema's ``seed`` for structural generation. When
             ``None``, the schema's seed (or the generator default) is used.
         provider_config: LLM provider/model, fallback chain, temperature, and
-            concurrency/retry knobs for semantic generation.
+            concurrency/retry knobs. Its ``max_retries`` is also the per-field
+            curation-regeneration budget.
         provider: The :class:`~sdg.generators.llm.LLMProvider` to call. Defaults to
             the litellm-backed provider; tests inject a stub here.
-        batch_size: Rows per structural/semantic/export batch. Must be positive.
+        batch_size: Rows per structural/semantic/curation/export batch. Must be
+            positive.
+        validator: Field validator. Defaults to :class:`FieldValidator`.
+        deduplicator: Semantic deduplicator. Defaults to a
+            :class:`SemanticDeduplicator` over ``embedding_model``.
+        consistency_checker: Consistency checker. Defaults to
+            :class:`RuleConsistencyChecker`.
+        diversity_analyzer: Diversity analyzer. Defaults to a
+            :class:`DiversityAnalyzer` over ``embedding_model``.
+        embedding_model: Shared embedding model for the default dedup/diversity
+            components. ``None`` lets each build the default lazily-loaded model.
+            Ignored for a component passed in explicitly.
 
     Returns:
-        A :class:`GenerationSummary` with per-entity row counts and any semantic
-        failures.
+        A :class:`GenerationSummary` with per-entity requested/delivered counts, the
+        discard breakdown, generation failures, and diversity metrics.
 
     Raises:
         FileNotFoundError: If ``schema_path`` does not exist.
@@ -111,8 +256,27 @@ def generate_dataset(
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
 
+    validator = validator if validator is not None else FieldValidator()
+    deduplicator = (
+        deduplicator
+        if deduplicator is not None
+        else SemanticDeduplicator(model=embedding_model)
+    )
+    consistency_checker = (
+        consistency_checker if consistency_checker is not None else RuleConsistencyChecker()
+    )
+    diversity_analyzer = (
+        diversity_analyzer
+        if diversity_analyzer is not None
+        else DiversityAnalyzer(model=embedding_model)
+    )
+    max_retries = provider_config.max_retries
+
+    rows_requested = {name: entity.count for name, entity in schema.entities.items()}
     rows_per_entity: dict[str, int] = {name: 0 for name in schema.entities}
     failures: list[GenerationFailure] = []
+    discards: list[DiscardRecord] = []
+    diversity: list[DiversityMetrics] = []
 
     async def _run() -> None:
         generated: GeneratedData = {name: [] for name in schema.entities}
@@ -124,14 +288,223 @@ def generate_dataset(
                 )
                 failures.extend(batch_failures)
 
-                exporter.write(entity_name, batch)
-                generated[entity_name].extend(batch)
-                rows_per_entity[entity_name] += len(batch)
+                accepted, batch_discards = await _curate_batch(
+                    semantic_gen=semantic_gen,
+                    schema=schema,
+                    entity_name=entity_name,
+                    generated=generated,
+                    batch=batch,
+                    validator=validator,
+                    deduplicator=deduplicator,
+                    consistency_checker=consistency_checker,
+                    max_retries=max_retries,
+                )
+                discards.extend(batch_discards)
+                diversity.extend(
+                    _measure_diversity(diversity_analyzer, schema, entity_name, accepted)
+                )
+
+                exporter.write(entity_name, accepted)
+                generated[entity_name].extend(accepted)
+                rows_per_entity[entity_name] += len(accepted)
 
     asyncio.run(_run())
     return GenerationSummary(
-        output_dir=out_dir, rows_per_entity=rows_per_entity, failures=failures
+        output_dir=out_dir,
+        rows_requested=rows_requested,
+        rows_per_entity=rows_per_entity,
+        failures=failures,
+        discards=discards,
+        diversity=diversity,
     )
+
+
+def _llm_field_order(schema: Schema, entity_name: str) -> list[str]:
+    """Return the entity's ``llm`` field names in dependency order."""
+    entity = schema.entities[entity_name]
+    return [
+        fname
+        for fname in schema.field_order(entity_name)
+        if isinstance(entity.fields[fname], LLMField)
+    ]
+
+
+async def _curate_batch(
+    *,
+    semantic_gen: SemanticGenerator,
+    schema: Schema,
+    entity_name: str,
+    generated: GeneratedData,
+    batch: list[dict],
+    validator: FieldValidator,
+    deduplicator: SemanticDeduplicator,
+    consistency_checker: ConsistencyChecker,
+    max_retries: int,
+) -> tuple[list[dict], list[DiscardRecord]]:
+    """Curate one batch, returning the accepted rows and any discards.
+
+    Rows are curated in order so that a row accepted earlier is registered with the
+    deduplicator before a later row in the same batch is checked against it.
+    """
+    llm_fields = _llm_field_order(schema, entity_name)
+    if not llm_fields:
+        return list(batch), []  # structural-only entity: nothing to curate
+
+    entity = schema.entities[entity_name]
+    id_field = next(iter(entity.fields))
+    # Index over the relation targets plus this entity's rows so far and the batch, so
+    # cross-relation context resolves for every row being curated.
+    index_source: GeneratedData = dict(generated)
+    index_source[entity_name] = generated[entity_name] + batch
+    index = semantic_gen.relation_index(index_source)
+
+    accepted: list[dict] = []
+    discards: list[DiscardRecord] = []
+    for row in batch:
+        related = semantic_gen.related_rows(entity_name, row, index)
+        outcome = await _curate_row(
+            semantic_gen=semantic_gen,
+            entity=entity,
+            entity_name=entity_name,
+            row=row,
+            llm_fields=llm_fields,
+            related=related,
+            validator=validator,
+            deduplicator=deduplicator,
+            consistency_checker=consistency_checker,
+            max_retries=max_retries,
+        )
+        if outcome.ok:
+            for field_name, embedding in outcome.embeddings.items():
+                deduplicator.register(entity_name, field_name, embedding)
+            accepted.append(row)
+            continue
+        row_id = row.get(id_field)
+        _logger.info(
+            "curation discarded row: entity=%r row_id=%r field=%r check=%s reason=%s",
+            entity_name,
+            row_id,
+            outcome.field,
+            outcome.check,
+            outcome.reason,
+        )
+        discards.append(
+            DiscardRecord(
+                entity=entity_name,
+                row_id=row_id,
+                field=outcome.field,
+                check=outcome.check,
+                reason=outcome.reason,
+            )
+        )
+    return accepted, discards
+
+
+async def _curate_row(
+    *,
+    semantic_gen: SemanticGenerator,
+    entity: Any,
+    entity_name: str,
+    row: dict,
+    llm_fields: list[str],
+    related: dict[str, dict[str, Any]],
+    validator: FieldValidator,
+    deduplicator: SemanticDeduplicator,
+    consistency_checker: ConsistencyChecker,
+    max_retries: int,
+) -> _RowOutcome:
+    """Curate every ``llm`` field of one row; the first field to fail discards it."""
+    embeddings: dict[str, Any] = {}
+    for field_name in llm_fields:
+        field_def = entity.fields[field_name]
+        outcome = await _curate_field(
+            semantic_gen=semantic_gen,
+            entity_name=entity_name,
+            row=row,
+            field_name=field_name,
+            field_def=field_def,
+            related=related,
+            validator=validator,
+            deduplicator=deduplicator,
+            consistency_checker=consistency_checker,
+            max_retries=max_retries,
+        )
+        if not outcome.ok:
+            return _RowOutcome(
+                ok=False, field=field_name, check=outcome.check, reason=outcome.reason
+            )
+        embeddings[field_name] = outcome.embedding
+    return _RowOutcome(ok=True, embeddings=embeddings)
+
+
+async def _curate_field(
+    *,
+    semantic_gen: SemanticGenerator,
+    entity_name: str,
+    row: dict,
+    field_name: str,
+    field_def: LLMField,
+    related: dict[str, dict[str, Any]],
+    validator: FieldValidator,
+    deduplicator: SemanticDeduplicator,
+    consistency_checker: ConsistencyChecker,
+    max_retries: int,
+) -> _FieldOutcome:
+    """Run the three gates on one field, regenerating on failure up to ``max_retries``.
+
+    Gates run cheapest-first and short-circuit: only after validation passes is the
+    (more expensive) dedup embedding computed, and only after dedup passes is the
+    consistency check run. Between failed attempts the field is regenerated in place;
+    a regeneration that exhausts every provider leaves the value unchanged (the next
+    attempt then re-fails validation), so the retry budget is still honoured.
+    """
+    last_check = _CHECK_VALIDATION
+    last_reason = "value is empty or blank"
+    for attempt in range(max_retries + 1):
+        value = row.get(field_name)
+        validation = validator.validate(value, single_line=field_def.single_line)
+        if not validation.ok:
+            last_check, last_reason = _CHECK_VALIDATION, validation.reason or last_reason
+        else:
+            assert isinstance(value, str)  # validation guarantees a non-blank string
+            dedup = deduplicator.check(entity_name, field_name, value)
+            if dedup.is_duplicate:
+                last_check = _CHECK_DEDUP
+                last_reason = (
+                    f"near-duplicate of an earlier accepted value "
+                    f"(cosine {dedup.similarity:.3f} > threshold {deduplicator.threshold})"
+                )
+            else:
+                consistency = consistency_checker.check(field_def, value, row, related)
+                if consistency.ok:
+                    return _FieldOutcome(ok=True, embedding=dedup.embedding)
+                last_check = _CHECK_CONSISTENCY
+                last_reason = consistency.reason or last_reason
+
+        if attempt < max_retries:
+            try:
+                await semantic_gen.regenerate_field(entity_name, row, field_name, related)
+            except FieldGenerationError:
+                # Providers exhausted for this regeneration; keep the old value so the
+                # next attempt re-evaluates it.
+                pass
+    return _FieldOutcome(ok=False, check=last_check, reason=last_reason)
+
+
+def _measure_diversity(
+    analyzer: DiversityAnalyzer,
+    schema: Schema,
+    entity_name: str,
+    accepted: list[dict],
+) -> list[DiversityMetrics]:
+    """Measure per-field diversity over the accepted rows of a batch."""
+    metrics: list[DiversityMetrics] = []
+    for field_name in _llm_field_order(schema, entity_name):
+        values = [row[field_name] for row in accepted if isinstance(row.get(field_name), str)]
+        if not values:
+            continue
+        metrics.append(analyzer.analyze(entity_name, field_name, values))
+    return metrics
 
 
 def _relation_targets(schema: Schema, entity_name: str) -> set[str]:
@@ -141,14 +514,6 @@ def _relation_targets(schema: Schema, entity_name: str) -> set[str]:
     resolves cross-relation context, so they are included in the scoped structural
     view passed to the generator. ``entity_name`` itself is excluded — its rows are
     supplied as the batch being filled.
-
-    Note: the scoped view means :meth:`SemanticGenerator.generate_all` also *sees*
-    target entities. It only (re)fills an entity's ``llm`` fields, so this is free
-    when target entities are structural-only — the common shape, as in
-    ``examples/schemas/emails.yaml`` where the ``person`` targets carry no ``llm``
-    fields. A target that itself has ``llm`` fields would be regenerated here; that
-    is left for the fuller pipeline (this milestone assumes ``llm`` fields live on
-    the entity being generated, not on its relation targets).
     """
     seen: set[str] = set()
     stack = [entity_name]
