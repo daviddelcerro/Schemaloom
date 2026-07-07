@@ -57,8 +57,8 @@ class ContextRef(_Base):
         raw: The original, unparsed reference string (kept for error messages).
         consistency_anchor: When true, curation's consistency check treats the
             referenced value as an anchor that must appear (at least partially) in the
-            generated text. Defaults false; a reference whose field name contains
-            ``"name"`` is also treated as an anchor by the rule-based checker.
+            generated text. Defaults false; anchoring is opt-in only, so a reference is
+            never checked unless this flag is set.
     """
 
     relation: Optional[str] = None

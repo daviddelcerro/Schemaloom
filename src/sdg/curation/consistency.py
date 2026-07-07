@@ -11,13 +11,13 @@ implementation can be added later behind the same interface.
 
 Rule-based check
 ----------------
-For each of the field's context references that is *anchor-like* — its field name
-contains ``"name"``, or it is explicitly marked ``consistency_anchor`` in the schema
-— the referenced value must appear in the generated text. Matching is
-case-insensitive and accent-insensitive, and a partial match on any token of the
-value counts (so "Ana García" is satisfied by "garcia" alone). A reference whose
-value is missing from the text entirely fails, and the reason names which expected
-reference was not found.
+For each of the field's context references explicitly marked ``consistency_anchor``
+in the schema, the referenced value must appear in the generated text. Anchoring is
+opt-in only: a reference is never treated as an anchor unless the schema author sets
+the flag. Matching is case-insensitive and accent-insensitive, and a partial match on
+any token of the value counts (so "Ana García" is satisfied by "garcia" alone). A
+reference whose value is missing from the text entirely fails, and the reason names
+which expected reference was not found.
 """
 
 from __future__ import annotations
@@ -94,9 +94,9 @@ def _tokens(normalized: str) -> list[str]:
 class RuleConsistencyChecker(ConsistencyChecker):
     """Rule-based checker: anchor references must appear (fully or partially) in text.
 
-    An anchor reference is one whose field name contains ``"name"`` or that carries
-    the schema's ``consistency_anchor`` flag. A field with no anchor references always
-    passes — there is nothing structural to contradict.
+    An anchor reference is one that carries the schema's ``consistency_anchor`` flag.
+    A field with no anchor references always passes — there is nothing structural to
+    contradict.
     """
 
     def check(
@@ -130,8 +130,8 @@ class RuleConsistencyChecker(ConsistencyChecker):
 
     @staticmethod
     def _is_anchor(ref: ContextRef) -> bool:
-        """An anchor is a name-like reference or one explicitly flagged in the schema."""
-        return ref.consistency_anchor or "name" in ref.field.lower()
+        """An anchor is a reference explicitly flagged ``consistency_anchor`` in the schema."""
+        return ref.consistency_anchor
 
     @staticmethod
     def _resolve(

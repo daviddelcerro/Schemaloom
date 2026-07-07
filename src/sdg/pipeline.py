@@ -24,6 +24,14 @@ discard breakdown by gate, and the diversity metrics.
 
 The semantic layer is async; this module drives it with :func:`asyncio.run` (the
 project depends on no pytest-asyncio plugin), matching the LLM tests.
+
+Progress logging goes through the module logger (``logging.getLogger(__name__)``) and
+stays silent until the application configures a handler (library code never calls
+``logging.basicConfig`` itself). Levels: **INFO** marks each row entering curation,
+each field regeneration (attempt *n* of the retry budget, with the last failure), and
+each row discard; **DEBUG** adds the individual pass/fail of every gate for every
+field. An INFO run therefore shows progress and every regeneration/discard without the
+per-gate noise.
 """
 
 from __future__ import annotations
@@ -94,6 +102,12 @@ class GenerationSummary:
         discards: One entry per row curation discarded after exhausting retries.
         diversity: Per accepted ``(entity, field)`` batch diversity metrics —
             informational, always reported, never a cause of rejection.
+        consistency_first_attempt_evaluated: Number of ``llm`` field values that
+            reached the consistency gate on their first attempt (i.e. passed
+            validation and dedup without regeneration). The denominator for the
+            first-attempt consistency-failure rate.
+        consistency_first_attempt_failures: How many of those first-attempt values
+            failed the consistency gate.
     """
 
     output_dir: Path
@@ -102,6 +116,8 @@ class GenerationSummary:
     failures: list[GenerationFailure] = field(default_factory=list)
     discards: list[DiscardRecord] = field(default_factory=list)
     diversity: list[DiversityMetrics] = field(default_factory=list)
+    consistency_first_attempt_evaluated: int = 0
+    consistency_first_attempt_failures: int = 0
 
     @property
     def rows_delivered(self) -> dict[str, int]:
@@ -127,6 +143,20 @@ class GenerationSummary:
     def discard_count(self) -> int:
         """Number of rows discarded by curation after exhausting retries."""
         return len(self.discards)
+
+    @property
+    def consistency_first_attempt_failure_rate(self) -> Optional[float]:
+        """Fraction of first-attempt field values that failed the consistency gate.
+
+        Returns ``None`` when no value reached the consistency gate on its first
+        attempt (nothing to divide by), otherwise a fraction in ``[0.0, 1.0]``.
+        """
+        if self.consistency_first_attempt_evaluated == 0:
+            return None
+        return (
+            self.consistency_first_attempt_failures
+            / self.consistency_first_attempt_evaluated
+        )
 
     def discards_by_check(self, entity: Optional[str] = None) -> dict[str, int]:
         """Count discards per failing gate, optionally scoped to one entity.
@@ -159,6 +189,13 @@ class GenerationSummary:
                 lines.append(f"      discarded {sum(by_check.values())} ({breakdown})")
         if self.failures:
             lines.append(f"  generation failures (providers exhausted): {self.failure_count}")
+        rate = self.consistency_first_attempt_failure_rate
+        if rate is not None:
+            lines.append(
+                f"  consistency (first attempt): "
+                f"{self.consistency_first_attempt_failures}/"
+                f"{self.consistency_first_attempt_evaluated} fields failed ({rate:.1%})"
+            )
         flagged = [m for m in self.diversity if m.low_diversity]
         if self.diversity:
             lines.append("  diversity (mean pairwise cosine similarity):")
@@ -200,6 +237,20 @@ class _RowOutcome:
     field: str = ""
     check: str = ""
     reason: str = ""
+
+
+@dataclass
+class _CurationStats:
+    """Mutable curation counters accumulated across a run's batches.
+
+    Attributes:
+        consistency_first_attempt_evaluated: Field values that reached the consistency
+            gate on their first attempt.
+        consistency_first_attempt_failures: How many of those failed consistency.
+    """
+
+    consistency_first_attempt_evaluated: int = 0
+    consistency_first_attempt_failures: int = 0
 
 
 def generate_dataset(
@@ -277,6 +328,7 @@ def generate_dataset(
     failures: list[GenerationFailure] = []
     discards: list[DiscardRecord] = []
     diversity: list[DiversityMetrics] = []
+    stats = _CurationStats()
 
     async def _run() -> None:
         generated: GeneratedData = {name: [] for name in schema.entities}
@@ -298,6 +350,7 @@ def generate_dataset(
                     deduplicator=deduplicator,
                     consistency_checker=consistency_checker,
                     max_retries=max_retries,
+                    stats=stats,
                 )
                 discards.extend(batch_discards)
                 diversity.extend(
@@ -316,6 +369,8 @@ def generate_dataset(
         failures=failures,
         discards=discards,
         diversity=diversity,
+        consistency_first_attempt_evaluated=stats.consistency_first_attempt_evaluated,
+        consistency_first_attempt_failures=stats.consistency_first_attempt_failures,
     )
 
 
@@ -340,6 +395,7 @@ async def _curate_batch(
     deduplicator: SemanticDeduplicator,
     consistency_checker: ConsistencyChecker,
     max_retries: int,
+    stats: _CurationStats,
 ) -> tuple[list[dict], list[DiscardRecord]]:
     """Curate one batch, returning the accepted rows and any discards.
 
@@ -361,11 +417,14 @@ async def _curate_batch(
     accepted: list[dict] = []
     discards: list[DiscardRecord] = []
     for row in batch:
+        row_id = row.get(id_field)
+        _logger.info("curating row: entity=%r row_id=%r", entity_name, row_id)
         related = semantic_gen.related_rows(entity_name, row, index)
         outcome = await _curate_row(
             semantic_gen=semantic_gen,
             entity=entity,
             entity_name=entity_name,
+            row_id=row_id,
             row=row,
             llm_fields=llm_fields,
             related=related,
@@ -373,13 +432,13 @@ async def _curate_batch(
             deduplicator=deduplicator,
             consistency_checker=consistency_checker,
             max_retries=max_retries,
+            stats=stats,
         )
         if outcome.ok:
             for field_name, embedding in outcome.embeddings.items():
                 deduplicator.register(entity_name, field_name, embedding)
             accepted.append(row)
             continue
-        row_id = row.get(id_field)
         _logger.info(
             "curation discarded row: entity=%r row_id=%r field=%r check=%s reason=%s",
             entity_name,
@@ -405,6 +464,7 @@ async def _curate_row(
     semantic_gen: SemanticGenerator,
     entity: Any,
     entity_name: str,
+    row_id: Any,
     row: dict,
     llm_fields: list[str],
     related: dict[str, dict[str, Any]],
@@ -412,6 +472,7 @@ async def _curate_row(
     deduplicator: SemanticDeduplicator,
     consistency_checker: ConsistencyChecker,
     max_retries: int,
+    stats: _CurationStats,
 ) -> _RowOutcome:
     """Curate every ``llm`` field of one row; the first field to fail discards it."""
     embeddings: dict[str, Any] = {}
@@ -420,6 +481,7 @@ async def _curate_row(
         outcome = await _curate_field(
             semantic_gen=semantic_gen,
             entity_name=entity_name,
+            row_id=row_id,
             row=row,
             field_name=field_name,
             field_def=field_def,
@@ -428,6 +490,7 @@ async def _curate_row(
             deduplicator=deduplicator,
             consistency_checker=consistency_checker,
             max_retries=max_retries,
+            stats=stats,
         )
         if not outcome.ok:
             return _RowOutcome(
@@ -437,10 +500,39 @@ async def _curate_row(
     return _RowOutcome(ok=True, embeddings=embeddings)
 
 
+def _log_check(
+    entity_name: str,
+    row_id: Any,
+    field_name: str,
+    check: str,
+    passed: bool,
+    reason: Optional[str],
+) -> None:
+    """Log one gate's result for one field at DEBUG (pass, or fail with its reason)."""
+    if passed:
+        _logger.debug(
+            "check passed: entity=%r row_id=%r field=%r check=%s",
+            entity_name,
+            row_id,
+            field_name,
+            check,
+        )
+    else:
+        _logger.debug(
+            "check failed: entity=%r row_id=%r field=%r check=%s reason=%s",
+            entity_name,
+            row_id,
+            field_name,
+            check,
+            reason,
+        )
+
+
 async def _curate_field(
     *,
     semantic_gen: SemanticGenerator,
     entity_name: str,
+    row_id: Any,
     row: dict,
     field_name: str,
     field_def: LLMField,
@@ -449,6 +541,7 @@ async def _curate_field(
     deduplicator: SemanticDeduplicator,
     consistency_checker: ConsistencyChecker,
     max_retries: int,
+    stats: _CurationStats,
 ) -> _FieldOutcome:
     """Run the three gates on one field, regenerating on failure up to ``max_retries``.
 
@@ -457,6 +550,10 @@ async def _curate_field(
     consistency check run. Between failed attempts the field is regenerated in place;
     a regeneration that exhausts every provider leaves the value unchanged (the next
     attempt then re-fails validation), so the retry budget is still honoured.
+
+    The value is inspected ``max_retries + 1`` times (the initial attempt plus one per
+    regeneration), so ``regenerate_field`` runs at most ``max_retries`` times before
+    the field is reported as failing and the row is discarded.
     """
     last_check = _CHECK_VALIDATION
     last_reason = "value is empty or blank"
@@ -465,7 +562,9 @@ async def _curate_field(
         validation = validator.validate(value, single_line=field_def.single_line)
         if not validation.ok:
             last_check, last_reason = _CHECK_VALIDATION, validation.reason or last_reason
+            _log_check(entity_name, row_id, field_name, _CHECK_VALIDATION, False, last_reason)
         else:
+            _log_check(entity_name, row_id, field_name, _CHECK_VALIDATION, True, None)
             assert isinstance(value, str)  # validation guarantees a non-blank string
             dedup = deduplicator.check(entity_name, field_name, value)
             if dedup.is_duplicate:
@@ -474,14 +573,37 @@ async def _curate_field(
                     f"near-duplicate of an earlier accepted value "
                     f"(cosine {dedup.similarity:.3f} > threshold {deduplicator.threshold})"
                 )
+                _log_check(entity_name, row_id, field_name, _CHECK_DEDUP, False, last_reason)
             else:
+                _log_check(entity_name, row_id, field_name, _CHECK_DEDUP, True, None)
                 consistency = consistency_checker.check(field_def, value, row, related)
+                if attempt == 0:
+                    stats.consistency_first_attempt_evaluated += 1
+                    if not consistency.ok:
+                        stats.consistency_first_attempt_failures += 1
                 if consistency.ok:
+                    _log_check(
+                        entity_name, row_id, field_name, _CHECK_CONSISTENCY, True, None
+                    )
                     return _FieldOutcome(ok=True, embedding=dedup.embedding)
                 last_check = _CHECK_CONSISTENCY
                 last_reason = consistency.reason or last_reason
+                _log_check(
+                    entity_name, row_id, field_name, _CHECK_CONSISTENCY, False, last_reason
+                )
 
         if attempt < max_retries:
+            _logger.info(
+                "regenerating field: entity=%r row_id=%r field=%r attempt %d of %d "
+                "(last failure %s: %s)",
+                entity_name,
+                row_id,
+                field_name,
+                attempt + 1,
+                max_retries,
+                last_check,
+                last_reason,
+            )
             try:
                 await semantic_gen.regenerate_field(entity_name, row, field_name, related)
             except FieldGenerationError:

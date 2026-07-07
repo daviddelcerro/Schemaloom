@@ -18,6 +18,7 @@ Run from the repo root::
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from sdg.generators.llm import LLMGenerationConfig
@@ -38,6 +39,11 @@ _OUTPUT_DIR = _REPO_ROOT / "out"
 
 def main() -> None:
     """Generate the example emails dataset and print a short summary."""
+    # Application-side logging setup so the library's INFO progress logs are visible
+    # (each curated row, every regeneration, every discard). Bump to DEBUG to also see
+    # the per-gate pass/fail of every field.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
     if not _SCHEMA_PATH.exists():
         raise SystemExit(f"example schema not found: {_SCHEMA_PATH}")
 
@@ -58,6 +64,17 @@ def main() -> None:
             f"  ! entity={failure.entity!r} row={failure.row_index} "
             f"field={failure.field!r} providers_tried="
             f"{[a.provider for a in failure.attempts]}"
+        )
+
+    # Fraction of llm fields that failed the consistency gate on their first attempt.
+    rate = summary.consistency_first_attempt_failure_rate
+    if rate is None:
+        print("Consistency (1st attempt): no fields reached the consistency gate")
+    else:
+        print(
+            f"Consistency (1st attempt): "
+            f"{summary.consistency_first_attempt_failures}/"
+            f"{summary.consistency_first_attempt_evaluated} fields failed ({rate:.1%})"
         )
 
 

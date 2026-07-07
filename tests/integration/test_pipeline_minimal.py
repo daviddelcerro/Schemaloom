@@ -21,8 +21,10 @@ from typing import Any
 import numpy as np
 import yaml
 
+from sdg.curation.consistency import ConsistencyChecker, ConsistencyResult
 from sdg.curation.dedup import SemanticDeduplicator
 from sdg.curation.diversity import DiversityAnalyzer
+from sdg.generators import llm as llm_module
 from sdg.generators.llm import LLMGenerationConfig
 from sdg.generators.structural import StructuralGenerator
 from sdg.pipeline import generate_dataset
@@ -49,7 +51,10 @@ _SCHEMA: dict[str, Any] = {
                 "body": {
                     "generation_type": "llm",
                     "prompt": "Post {post_id} by {author.full_name}.",
-                    "context": ["post_id", "author.full_name"],
+                    "context": [
+                        "post_id",
+                        {"relation": "author", "field": "full_name", "consistency_anchor": True},
+                    ],
                 },
             },
         },
@@ -318,3 +323,71 @@ class _FailForOneNameProvider:
         if self._doomed in prompt:
             raise RuntimeError("provider refused this prompt")
         return prompt
+
+
+class _AlwaysFailConsistency(ConsistencyChecker):
+    """Consistency gate that rejects every value, so no retry count can recover a row."""
+
+    def check(self, field_def: Any, value: str, row: Any, related_rows: Any) -> ConsistencyResult:
+        return ConsistencyResult(ok=False, reason="forced consistency failure for test")
+
+
+def _write_single_post_schema(tmp_path: Path) -> Path:
+    """Write a one-user, one-post variant of the fixture schema (unambiguous counts)."""
+    schema = json.loads(json.dumps(_SCHEMA))  # deep copy
+    schema["entities"]["user"]["count"] = 1
+    schema["entities"]["post"]["count"] = 1
+    path = tmp_path / "single_schema.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_permanent_consistency_failure_discards_after_exactly_max_retries(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A gate that always fails must regenerate exactly ``max_retries`` times, then stop.
+
+    The value passes validation and dedup (EchoProvider returns clean, distinct text)
+    but a forced-failing consistency gate rejects it every time, so the retry budget is
+    the only thing that bounds the loop. With a single post and ``max_retries=2`` the
+    spy count is unambiguous: 2 regenerations (not 3, not unbounded), then discard.
+    """
+    schema_path = _write_single_post_schema(tmp_path)
+    out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
+    max_retries = 2
+
+    calls = {"regenerations": 0}
+    original = llm_module.SemanticGenerator.regenerate_field
+
+    async def _counting_regenerate(self: Any, *args: Any, **kwargs: Any) -> str:
+        calls["regenerations"] += 1
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        llm_module.SemanticGenerator, "regenerate_field", _counting_regenerate
+    )
+
+    summary = generate_dataset(
+        schema_path,
+        out_dir,
+        seed=_SEED,
+        provider_config=_config(max_retries=max_retries),
+        provider=EchoProvider(),
+        consistency_checker=_AlwaysFailConsistency(),
+        **_curation_kwargs(model),
+    )
+
+    # (a) The row is discarded on the consistency gate, never exported.
+    assert summary.rows_per_entity["post"] == 0
+    assert summary.discard_count == 1
+    assert summary.discards_by_check("post") == {"consistency": 1}
+    assert not (out_dir / "post.jsonl").exists()
+
+    # (b) regenerate_field ran exactly max_retries times: the loop is hard-bounded.
+    assert calls["regenerations"] == max_retries
+
+    # The instrumented first-attempt consistency counters reflect the single failure.
+    assert summary.consistency_first_attempt_evaluated == 1
+    assert summary.consistency_first_attempt_failures == 1
+    assert summary.consistency_first_attempt_failure_rate == 1.0

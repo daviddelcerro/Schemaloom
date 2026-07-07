@@ -3,7 +3,7 @@ seed: 42
 
 entities:
   person:
-    count: 20
+    count: 5
     fields:
       person_id:
         generation_type: faker
@@ -28,7 +28,7 @@ entities:
         weights: [0.4, 0.25, 0.2, 0.15]
 
   email_message:
-    count: 100
+    count: 10
     relations:
       sender:
         entity: person
@@ -63,4 +63,6 @@ entities:
         context:
           - subject
           - sender.full_name
-          - recipient.full_name
+          - relation: recipient
+            field: full_name
+            consistency_anchor: true
