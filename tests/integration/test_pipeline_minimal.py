@@ -110,23 +110,26 @@ class GenericProvider:
 
 
 class MetaThenCleanProvider:
-    """Leaks chat meta-commentary the first time it sees a prompt, then answers clean.
+    """Leaks chat meta-commentary on the initial fill, then answers clean on regeneration.
 
     The first fill of a field trips the validation gate; the single-field regeneration
-    (same prompt) then returns clean text, so the row is accepted after exactly one
-    retry. ``calls`` records every provider invocation for assertion.
+    then returns clean text, so the row is accepted after exactly one retry. Regeneration
+    is detected by the rejected-attempt negative context the pipeline appends to the retry
+    prompt (``"Rejected attempt"``), not by prompt identity — the retry prompt now carries
+    that extra block. The clean answer echoes only the original interpolated template (the
+    text before the negative-context block), so it stays distinct per post. ``calls``
+    records every provider invocation for assertion.
     """
 
     def __init__(self) -> None:
         self.calls = 0
-        self._seen: set[str] = set()
 
     async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
         self.calls += 1
-        if prompt not in self._seen:
-            self._seen.add(prompt)
-            return "Sure, here you go: " + prompt
-        return prompt
+        base = prompt.split("The following previous attempt", 1)[0].rstrip()
+        if "Rejected attempt" in prompt:  # this is a regeneration: answer cleanly
+            return base
+        return "Sure, here you go: " + base
 
 
 def _config(max_retries: int = 0) -> LLMGenerationConfig:

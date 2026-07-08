@@ -3,7 +3,7 @@ seed: 42
 
 entities:
   person:
-    count: 5
+    count: 15
     fields:
       person_id:
         generation_type: faker
@@ -28,7 +28,7 @@ entities:
         weights: [0.4, 0.25, 0.2, 0.15]
 
   email_message:
-    count: 10
+    count: 100
     relations:
       sender:
         entity: person
@@ -51,6 +51,9 @@ entities:
         prompt: >-
           Write a concise email subject line for a message from {sender.full_name}
           to {recipient.full_name} in the context of the {sender.department} team.
+          Output ONLY the subject line itself: plain text, no markdown, no bold,
+          no quotation marks, no "Subject:" prefix, no bracketed placeholders like
+          [Project Name], single line.
         context:
           - sender.full_name
           - recipient.full_name
@@ -59,10 +62,23 @@ entities:
         generation_type: llm
         prompt: >-
           Write the body of an email with the subject "{subject}" from
-          {sender.full_name} to {recipient.full_name}. Keep it professional.
+          {sender.full_name} to {recipient.full_name}, sent on {sent_at}.
+          Keep it professional. Any relative dates or deadlines you mention (e.g.
+          "next week", "by Friday", "last month") must be plausible relative to
+          the sent date above. Invent concrete, specific, plausible details (names,
+          dates, numbers, project names) — never use bracketed placeholders like
+          [Project Name], [Date], [Name], [Your Job Title], or [insert date].
+          Output ONLY the email body itself: no markdown formatting and no bold
+          asterisks (**), do not restate the subject line or write "Subject:"/
+          "**Subject:**" anywhere, and do not add any closing notes, explanations,
+          or "Note:" commentary about the email after the signature — end at the
+          sign-off.
         context:
           - subject
-          - sender.full_name
+          - sent_at
+          - relation: sender
+            field: full_name
+            consistency_anchor: true
           - relation: recipient
             field: full_name
             consistency_anchor: true

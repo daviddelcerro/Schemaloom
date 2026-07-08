@@ -63,6 +63,37 @@ def test_first_value_never_duplicates_itself() -> None:
     assert result.similarity == 0.0
 
 
+def test_check_does_not_store_its_own_value() -> None:
+    # check() must be pure: it may never register the value it is checking. A
+    # self-comparison bug (eagerly storing before comparing) would make the *next*
+    # check of the same value report an exact 1.000 self-match. Re-checking the
+    # identical value without an intervening register() proves the store stayed empty.
+    dedup = _dedup()
+    first = dedup.check("post", "body", "a1")
+    assert not first.is_duplicate
+    assert first.similarity == 0.0
+
+    again = dedup.check("post", "body", "a1")
+    assert not again.is_duplicate
+    assert again.similarity == 0.0  # would be 1.000 if the first check had stored it
+
+
+def test_rejected_attempt_is_not_registered_for_the_next_attempt() -> None:
+    # Mirrors the curation retry path: a first candidate is checked and then rejected
+    # downstream (validation/consistency), so the pipeline never calls register(); a
+    # second candidate is then checked. "a1" and "a2" are near-identical (cosine ~0.99,
+    # above the 0.92 threshold), so if the rejected first attempt had leaked into the
+    # store the second would be flagged. It must not be: only accepted values are stored.
+    dedup = _dedup()
+    first = dedup.check("post", "body", "a1")
+    assert not first.is_duplicate  # empty store -> clean
+    # First attempt rejected downstream: register() is intentionally NOT called.
+
+    second = dedup.check("post", "body", "a2")
+    assert not second.is_duplicate
+    assert second.similarity == 0.0  # 0.99 if the rejected attempt had poisoned the store
+
+
 def test_scoping_two_fields_do_not_cross_flag() -> None:
     # The same near-duplicate text registered under one field must not suppress the
     # other field, even though their embeddings are nearly identical.

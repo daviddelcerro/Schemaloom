@@ -11,6 +11,8 @@ import pytest
 
 from sdg.curation.validation import (
     DEFAULT_META_COMMENTARY_PATTERNS,
+    DEFAULT_PLACEHOLDER_PATTERNS,
+    DEFAULT_TRAILING_COMMENTARY_PATTERNS,
     FieldValidator,
 )
 
@@ -107,6 +109,46 @@ def test_meta_commentary_pattern_list_is_extensible() -> None:
 
 def test_default_pattern_list_is_non_empty() -> None:
     assert len(DEFAULT_META_COMMENTARY_PATTERNS) > 0
+
+
+def test_unfilled_placeholder_fails_with_clean_counterexample() -> None:
+    # Failing case taken from real generation output: a fill-in-the-blank token
+    # the model left behind instead of inventing a concrete detail.
+    bad = _validator().validate("Please review the [Project Name] proposal by Friday.")
+    assert not bad.ok
+    assert "placeholder" in bad.reason
+    # Passing case: the same sentence with the detail actually filled in.
+    assert _validator().validate("Please review the Helios proposal by Friday.").ok
+
+
+def test_markdown_artifact_prefix_fails_with_clean_counterexample() -> None:
+    # Failing case from real output: a bold "**Subject:**" heading prefixing a field
+    # the schema treats as plain text.
+    bad = _validator().validate("**Subject:** Quarterly budget review")
+    assert not bad.ok
+    assert "markdown" in bad.reason
+    # Passing case: the same content as plain text.
+    assert _validator().validate("Quarterly budget review").ok
+
+
+def test_trailing_commentary_fails_with_clean_counterexample() -> None:
+    # Failing case from real output: a reflective "Note:" aside appended after the
+    # signature, commenting on the email itself.
+    bad = _validator().validate(
+        "Thanks,\nDana\n\nNote: This is a draft; adjust the tone as needed."
+    )
+    assert not bad.ok
+    assert "trailing meta-commentary" in bad.reason
+    # Passing case: a normal signature with a legitimate "please note" aside that
+    # does not describe the email itself.
+    assert _validator().validate(
+        "Please note the deadline is Friday.\n\nBest regards,\nDana"
+    ).ok
+
+
+def test_new_default_pattern_lists_are_non_empty() -> None:
+    assert len(DEFAULT_PLACEHOLDER_PATTERNS) > 0
+    assert len(DEFAULT_TRAILING_COMMENTARY_PATTERNS) > 0
 
 
 def test_non_positive_max_length_rejected() -> None:

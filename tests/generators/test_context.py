@@ -76,3 +76,33 @@ def test_missing_relation_target_raises_internal_error() -> None:
         build_prompt(field, row={"sender": "person-1"}, related_rows={})
 
     assert "sender" in str(exc.value)
+
+
+def test_no_rejected_values_leaves_prompt_untouched() -> None:
+    # The baseline (first-attempt) path passes no rejected values: no negative block.
+    field = _llm_field("Bio for {full_name}.", ["full_name"])
+    row = {"full_name": "Ada Lovelace"}
+
+    result = build_prompt(field, row, related_rows={})
+
+    assert result == "Bio for Ada Lovelace."
+    assert "Rejected attempt" not in result
+
+
+def test_rejected_values_are_appended_as_negative_context() -> None:
+    field = _llm_field("Bio for {full_name}.", ["full_name"])
+    row = {"full_name": "Ada Lovelace"}
+
+    result = build_prompt(
+        field,
+        row,
+        related_rows={},
+        rejected_values=["first bad bio", "second bad bio"],
+        rejection_reason="near-duplicate of an earlier accepted value",
+    )
+
+    # The interpolated template stays intact and the concrete rejected text is named.
+    assert result.startswith("Bio for Ada Lovelace.")
+    assert "first bad bio" in result
+    assert "second bad bio" in result
+    assert "near-duplicate of an earlier accepted value" in result

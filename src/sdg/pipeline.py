@@ -258,6 +258,7 @@ def generate_dataset(
     output_dir: Union[str, Path],
     *,
     seed: Union[int, None] = None,
+    row_overrides: Union[dict[str, int], None] = None,
     provider_config: LLMGenerationConfig,
     provider: Union[LLMProvider, None] = None,
     batch_size: int = _DEFAULT_BATCH_SIZE,
@@ -275,6 +276,10 @@ def generate_dataset(
             missing).
         seed: Overrides the schema's ``seed`` for structural generation. When
             ``None``, the schema's seed (or the generator default) is used.
+        row_overrides: Per-entity row-count overrides applied after the schema is
+            loaded, replacing the schema's ``count`` for the named entities. Entities
+            not listed keep their schema ``count``. Each override count must be a
+            positive integer and name an entity that exists in the schema.
         provider_config: LLM provider/model, fallback chain, temperature, and
             concurrency/retry knobs. Its ``max_retries`` is also the per-field
             curation-regeneration budget.
@@ -300,9 +305,11 @@ def generate_dataset(
     Raises:
         FileNotFoundError: If ``schema_path`` does not exist.
         SchemaValidationError: If the schema fails to load or validate.
-        ValueError: If ``batch_size`` is not positive.
+        ValueError: If ``batch_size`` is not positive, or a ``row_overrides`` entry
+            names an unknown entity or a non-positive count.
     """
     schema = load_schema(schema_path)
+    _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
@@ -372,6 +379,36 @@ def generate_dataset(
         consistency_first_attempt_evaluated=stats.consistency_first_attempt_evaluated,
         consistency_first_attempt_failures=stats.consistency_first_attempt_failures,
     )
+
+
+def _apply_row_overrides(schema: Schema, row_overrides: Union[dict[str, int], None]) -> None:
+    """Replace per-entity ``count`` values from ``row_overrides``, validating each.
+
+    Mutates ``schema`` in place so the single downstream generation path honours the
+    override exactly as if the schema had declared it. Applies the same positivity
+    rule the schema enforces at load time (``count`` must be greater than zero).
+
+    Args:
+        schema: The loaded schema to mutate.
+        row_overrides: Mapping of entity name to its new row count, or ``None``.
+
+    Raises:
+        ValueError: If an entry names an unknown entity or a non-positive count.
+    """
+    if not row_overrides:
+        return
+    for entity_name, count in row_overrides.items():
+        if entity_name not in schema.entities:
+            known = ", ".join(sorted(schema.entities)) or "<none>"
+            raise ValueError(
+                f"row override for unknown entity {entity_name!r}; known entities: {known}"
+            )
+        if count <= 0:
+            raise ValueError(
+                f"row override for entity {entity_name!r} must be a positive integer "
+                f"(got {count})"
+            )
+        schema.entities[entity_name].count = count
 
 
 def _llm_field_order(schema: Schema, entity_name: str) -> list[str]:
@@ -557,6 +594,9 @@ async def _curate_field(
     """
     last_check = _CHECK_VALIDATION
     last_reason = "value is empty or blank"
+    # Rejected value(s) so far, oldest first, fed back into each regeneration as
+    # negative context.
+    rejected_values: list[str] = []
     for attempt in range(max_retries + 1):
         value = row.get(field_name)
         validation = validator.validate(value, single_line=field_def.single_line)
@@ -593,6 +633,10 @@ async def _curate_field(
                 )
 
         if attempt < max_retries:
+            # Record the just-rejected text for the next regeneration; only meaningful
+            # strings are fed back (blank/None values carry no negative context).
+            if isinstance(value, str) and value.strip():
+                rejected_values.append(value)
             _logger.info(
                 "regenerating field: entity=%r row_id=%r field=%r attempt %d of %d "
                 "(last failure %s: %s)",
@@ -605,7 +649,15 @@ async def _curate_field(
                 last_reason,
             )
             try:
-                await semantic_gen.regenerate_field(entity_name, row, field_name, related)
+                await semantic_gen.regenerate_field(
+                    entity_name,
+                    row,
+                    field_name,
+                    related,
+                    attempt=attempt + 1,
+                    rejected_values=rejected_values,
+                    rejection_reason=last_reason,
+                )
             except FieldGenerationError:
                 # Providers exhausted for this regeneration; keep the old value so the
                 # next attempt re-evaluates it.

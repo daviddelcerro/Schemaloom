@@ -30,6 +30,7 @@ the check exists to make an ordering regression fail loudly.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from ..schema.models import ContextRef, LLMField
@@ -48,6 +49,9 @@ def build_prompt(
     field_def: LLMField,
     row: dict[str, Any],
     related_rows: dict[str, dict[str, Any]],
+    *,
+    rejected_values: Sequence[str] = (),
+    rejection_reason: str | None = None,
 ) -> str:
     """Interpolate a row's context values into an ``llm`` field's prompt template.
 
@@ -60,10 +64,18 @@ def build_prompt(
         related_rows: The already-generated target row for each relation this row
             participates in, keyed by relation name. Cross-relation references
             (``{relation.field}``) resolve against these.
+        rejected_values: Previously rejected value(s) for this field, oldest first. When
+            non-empty (the curation regeneration path), the actual rejected text is
+            appended as negative context so the model produces something meaningfully
+            different rather than repeating a byte-identical output. Empty (the default)
+            leaves the baseline prompt untouched.
+        rejection_reason: Why the most recent attempt was rejected, surfaced to the model
+            alongside the rejected text(s). Ignored when ``rejected_values`` is empty.
 
     Returns:
         The prompt template with every declared context placeholder replaced by the
-        string form of its resolved value.
+        string form of its resolved value, plus a negative-context block when
+        ``rejected_values`` is supplied.
 
     Raises:
         PromptContextError: If a referenced value is absent or still ``None``,
@@ -73,7 +85,29 @@ def build_prompt(
     for ref in field_def.context:
         value = _resolve(ref, row, related_rows)
         prompt = prompt.replace("{" + ref.raw + "}", str(value))
+    if rejected_values:
+        prompt += _negative_context(rejected_values, rejection_reason)
     return prompt
+
+
+def _negative_context(rejected_values: Sequence[str], rejection_reason: str | None) -> str:
+    """Render the rejected-attempt block appended to a regeneration prompt.
+
+    Naming the exact rejected text (not merely "try again") is what lets a
+    low-temperature model diverge from an output it would otherwise reproduce verbatim.
+    """
+    lines = [
+        "",
+        "",
+        "The following previous attempt(s) for this field were rejected and must not be "
+        "repeated. Produce a response that is meaningfully different from them in both "
+        "wording and content:",
+    ]
+    for index, value in enumerate(rejected_values, start=1):
+        lines.append(f"Rejected attempt {index}: {value!r}")
+    if rejection_reason:
+        lines.append(f"Reason the most recent attempt was rejected: {rejection_reason}")
+    return "\n".join(lines)
 
 
 def _resolve(

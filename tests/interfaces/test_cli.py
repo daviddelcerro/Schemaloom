@@ -1,0 +1,327 @@
+"""Tests for the ``sdg`` CLI.
+
+Everything runs in-process through Typer's :class:`~typer.testing.CliRunner` — no
+shelling out, no network, no API keys. The ``generate`` command drives the real
+pipeline; the LLM provider and the embedding model are the only things stubbed, and
+they are injected by patching the ``generate_dataset`` the CLI module calls with a
+wrapper that forwards to the real pipeline plus offline stubs. This exercises the
+full CLI boundary (argument parsing, config construction, exit-code policy, summary
+printing) against the genuine generation/curation/export path, offline.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+import sdg.interfaces.cli as cli_module
+from sdg.curation.dedup import SemanticDeduplicator
+from sdg.curation.diversity import DiversityAnalyzer
+from sdg.interfaces.cli import app
+from sdg.pipeline import generate_dataset as real_generate_dataset
+
+runner = CliRunner()
+
+_EXAMPLE_EMAILS = Path(__file__).resolve().parents[2] / "examples" / "schemas" / "emails.yaml"
+
+
+# ---------------------------------------------------------------------------
+# Offline stubs (mirror the pipeline integration tests)
+# ---------------------------------------------------------------------------
+
+
+class _HashEmbeddingModel:
+    """Maps each distinct string to its own orthogonal one-hot vector (offline dedup)."""
+
+    _DIM = 512
+
+    def __init__(self) -> None:
+        self._index: dict[str, int] = {}
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        matrix = np.zeros((len(texts), self._DIM), dtype=np.float64)
+        for row, text in enumerate(texts):
+            idx = self._index.setdefault(text, len(self._index))
+            matrix[row, idx % self._DIM] = 1.0
+        return matrix
+
+
+class _EchoProvider:
+    """Returns the prompt verbatim: fills every llm field cleanly and distinctly."""
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        return prompt
+
+
+class _EmptyProvider:
+    """Always returns an empty string: every llm value fails the validation gate."""
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        return ""
+
+
+def _patch_pipeline(monkeypatch: pytest.MonkeyPatch, provider: Any) -> None:
+    """Patch the CLI's ``generate_dataset`` to inject offline stubs into the real one."""
+
+    def _fake(*args: Any, **kwargs: Any) -> Any:
+        model = _HashEmbeddingModel()
+        kwargs.setdefault("provider", provider)
+        kwargs.setdefault("deduplicator", SemanticDeduplicator(model=model))
+        kwargs.setdefault("diversity_analyzer", DiversityAnalyzer(model=model))
+        return real_generate_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(cli_module, "generate_dataset", _fake)
+
+
+# ---------------------------------------------------------------------------
+# Schemas written to disk per test
+# ---------------------------------------------------------------------------
+
+
+def _write_llm_schema(tmp_path: Path, *, user_count: int = 3, post_count: int = 4) -> Path:
+    """A tiny schema with a structural entity and an llm-bearing entity."""
+    schema = {
+        "name": "mini",
+        "seed": 7,
+        "entities": {
+            "user": {
+                "count": user_count,
+                "fields": {
+                    "user_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "full_name": {"generation_type": "faker", "provider": "name"},
+                },
+            },
+            "post": {
+                "count": post_count,
+                "relations": {"author": {"entity": "user"}},
+                "fields": {
+                    "post_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "body": {
+                        "generation_type": "llm",
+                        "prompt": "Post {post_id} by {author.full_name}.",
+                        "context": [
+                            "post_id",
+                            {
+                                "relation": "author",
+                                "field": "full_name",
+                                "consistency_anchor": True,
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+    }
+    path = tmp_path / "schema.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _write_broken_schema(tmp_path: Path) -> Path:
+    """A schema whose llm context references a field that does not exist."""
+    schema = {
+        "name": "broken",
+        "entities": {
+            "post": {
+                "count": 2,
+                "fields": {
+                    "post_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "body": {
+                        "generation_type": "llm",
+                        "prompt": "Write a post.",
+                        "context": ["nonexistent_field"],
+                    },
+                },
+            }
+        },
+    }
+    path = tmp_path / "broken.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+# ---------------------------------------------------------------------------
+# validate
+# ---------------------------------------------------------------------------
+
+
+def test_validate_valid_example_schema_reports_order() -> None:
+    result = runner.invoke(app, ["validate", str(_EXAMPLE_EMAILS)])
+
+    assert result.exit_code == 0, result.output
+    assert "is valid" in result.output
+    # Entity order (person before email_message, which relates to person).
+    assert "person" in result.output
+    assert "email_message" in result.output
+    # Per-entity field order is shown (a body field depends on subject).
+    assert "subject" in result.output
+    assert "body" in result.output
+    assert "->" in result.output
+
+
+def test_validate_broken_schema_reports_specific_error(tmp_path: Path) -> None:
+    schema_path = _write_broken_schema(tmp_path)
+
+    result = runner.invoke(app, ["validate", str(schema_path)])
+
+    assert result.exit_code != 0
+    assert "validation failed" in result.output
+    # The specific, human-readable message names the offending reference.
+    assert "nonexistent_field" in result.output
+    # No raw traceback leaked to the user.
+    assert "Traceback" not in result.output
+
+
+def test_validate_missing_file_reports_clean_error(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["validate", str(tmp_path / "does_not_exist.yaml")])
+
+    assert result.exit_code != 0
+    assert "not found" in result.output
+    assert "Traceback" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# generate
+# ---------------------------------------------------------------------------
+
+
+def test_generate_end_to_end_writes_files_and_prints_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_pipeline(monkeypatch, _EchoProvider())
+    schema_path = _write_llm_schema(tmp_path, user_count=3, post_count=4)
+    out_dir = tmp_path / "out"
+
+    result = runner.invoke(
+        app,
+        ["generate", str(schema_path), "--output-dir", str(out_dir), "--provider", "openai"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Run summary" in result.output
+    assert "delivered" in result.output
+
+    assert len(_read_jsonl(out_dir / "user.jsonl")) == 3
+    assert len(_read_jsonl(out_dir / "post.jsonl")) == 4
+
+
+def test_generate_rows_override_changes_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_pipeline(monkeypatch, _EchoProvider())
+    schema_path = _write_llm_schema(tmp_path, user_count=3, post_count=4)
+    out_dir = tmp_path / "out"
+
+    result = runner.invoke(
+        app,
+        [
+            "generate",
+            str(schema_path),
+            "--output-dir",
+            str(out_dir),
+            "--rows",
+            "user=6",
+            "--rows",
+            "post=2",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    # Overrides replace the schema counts (3/4) with 6/2.
+    assert len(_read_jsonl(out_dir / "user.jsonl")) == 6
+    assert len(_read_jsonl(out_dir / "post.jsonl")) == 2
+
+
+def test_generate_zero_delivered_rows_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Empty provider => every post's body fails validation and is discarded.
+    _patch_pipeline(monkeypatch, _EmptyProvider())
+    schema_path = _write_llm_schema(tmp_path, user_count=2, post_count=3)
+    out_dir = tmp_path / "out"
+
+    result = runner.invoke(
+        app,
+        ["generate", str(schema_path), "--output-dir", str(out_dir)],
+    )
+
+    assert result.exit_code != 0
+    assert "no usable rows delivered" in result.output
+    assert "post" in result.output
+
+
+def test_generate_bad_rows_override_is_rejected(tmp_path: Path) -> None:
+    schema_path = _write_llm_schema(tmp_path)
+
+    result = runner.invoke(
+        app, ["generate", str(schema_path), "--rows", "user"]  # missing '=N'
+    )
+
+    assert result.exit_code != 0
+    assert "Traceback" not in result.output
+
+
+def test_generate_unknown_entity_override_reports_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_pipeline(monkeypatch, _EchoProvider())
+    schema_path = _write_llm_schema(tmp_path)
+
+    result = runner.invoke(
+        app, ["generate", str(schema_path), "--rows", "ghost=5"]
+    )
+
+    assert result.exit_code != 0
+    assert "unknown entity" in result.output
+    assert "Traceback" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# --debug
+# ---------------------------------------------------------------------------
+
+
+def test_debug_flag_surfaces_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema_path = _write_llm_schema(tmp_path)
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("forced failure")
+
+    monkeypatch.setattr(cli_module, "generate_dataset", _boom)
+
+    # With --debug the exception propagates (full traceback), so CliRunner re-raises it.
+    with pytest.raises(RuntimeError, match="forced failure"):
+        runner.invoke(
+            app,
+            ["generate", str(schema_path), "--debug"],
+            catch_exceptions=False,
+        )
+
+
+def test_without_debug_only_clean_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema_path = _write_llm_schema(tmp_path)
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("forced failure")
+
+    monkeypatch.setattr(cli_module, "generate_dataset", _boom)
+
+    result = runner.invoke(app, ["generate", str(schema_path)])
+
+    assert result.exit_code != 0
+    assert "Error: forced failure" in result.output
+    assert "Traceback" not in result.output

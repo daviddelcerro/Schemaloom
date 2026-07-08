@@ -1,0 +1,26 @@
+name: people
+seed: 42
+
+# A purely structural schema (no llm fields): it generates fully offline, with no
+# LLM provider or API key required. Handy as a first `sdg generate` run.
+entities:
+  person:
+    count: 10
+    fields:
+      person_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      age:
+        generation_type: rule
+        rule: normal
+        mean: 42
+        std: 12
+        dtype: int
+      department:
+        generation_type: rule
+        rule: categorical
+        choices: [engineering, sales, support, marketing]
+        weights: [0.4, 0.25, 0.2, 0.15]

@@ -33,7 +33,7 @@ from its standard environment variables; nothing in this module touches them.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -84,6 +84,18 @@ class LLMGenerationConfig(BaseModel):
         max_retries: Maximum retries (beyond the first attempt) per provider before
             falling back to the next provider.
         retry_base_delay_seconds: Base delay for exponential backoff between retries.
+        request_timeout_seconds: Per-call wall-clock timeout passed to the provider. A
+            local reasoning model (e.g. Qwen3 in thinking mode) can otherwise hang a
+            single call for minutes with no upper bound; on timeout the call fails and
+            the normal retry/fallback path takes over instead of stalling the run.
+        retry_temperature_increment: Amount added to ``temperature`` for each curation
+            regeneration attempt of a rejected field. A low-temperature local model can
+            otherwise emit byte-identical text on every retry and burn the whole retry
+            budget; nudging temperature upward per attempt widens the sampling so a
+            genuinely different candidate can appear. Applies only to regeneration — the
+            first (baseline) generation always uses ``temperature`` unchanged.
+        max_temperature: Upper bound the escalating regeneration temperature is clamped
+            to, so later attempts do not run away into incoherent output.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -95,10 +107,31 @@ class LLMGenerationConfig(BaseModel):
     max_concurrency: int = Field(default=_DEFAULT_MAX_CONCURRENCY, gt=0)
     max_retries: int = Field(default=3, ge=0)
     retry_base_delay_seconds: float = Field(default=0.5, ge=0)
+    request_timeout_seconds: float = Field(default=120.0, gt=0)
+    retry_temperature_increment: float = Field(default=0.2, ge=0)
+    max_temperature: float = Field(default=1.0, gt=0)
 
     def provider_chain(self) -> list[ProviderSpec]:
         """Return the primary endpoint followed by the fallback endpoints, in order."""
         return [ProviderSpec(provider=self.provider, model=self.model), *self.fallback_providers]
+
+    def temperature_for_retry(self, retry_number: int) -> float:
+        """Return the sampling temperature to use for a given regeneration attempt.
+
+        Args:
+            retry_number: ``0`` for the baseline (first) generation, ``1`` for the first
+                regeneration, ``2`` for the second, and so on. Negative values are
+                treated as ``0``.
+
+        Returns:
+            The baseline ``temperature`` when ``retry_number <= 0``; otherwise
+            ``temperature`` plus ``retry_temperature_increment`` per attempt, clamped to
+            ``max_temperature`` so escalation cannot exceed the configured ceiling.
+        """
+        if retry_number <= 0:
+            return self.temperature
+        escalated = self.temperature + self.retry_temperature_increment * retry_number
+        return min(escalated, self.max_temperature)
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +404,10 @@ class SemanticGenerator:
         row: dict[str, Any],
         field_name: str,
         related_rows: dict[str, dict[str, Any]],
+        *,
+        attempt: int = 1,
+        rejected_values: Sequence[str] = (),
+        rejection_reason: str | None = None,
     ) -> str:
         """Regenerate a single ``llm`` field of one row in place and return its value.
 
@@ -379,12 +416,26 @@ class SemanticGenerator:
         provider retry/fallback machinery as bulk generation. The row is mutated in
         place, mirroring :meth:`generate_all`.
 
+        Because this method is only ever the *regeneration* of an already-rejected value,
+        it escalates sampling temperature (:meth:`LLMGenerationConfig.temperature_for_retry`)
+        and injects the actual rejected text(s) as negative context. Both counter a
+        low-temperature model that would otherwise re-emit byte-identical output every
+        attempt and burn the whole retry budget. This is deliberately independent of
+        *which* curation gate rejected the value — the model is simply shown what already
+        failed and asked for something meaningfully different.
+
         Args:
             entity_name: The entity the row belongs to.
             row: The row whose field is regenerated (mutated in place).
             field_name: The ``llm`` field to regenerate.
             related_rows: The row's resolved relation targets (from
                 :meth:`related_rows`), used to build the prompt.
+            attempt: The 1-based regeneration attempt number (``1`` for the first
+                regeneration). Drives how far the temperature is escalated.
+            rejected_values: The field's previously rejected value(s), oldest first,
+                appended to the prompt as negative context so the model can avoid them.
+            rejection_reason: The reason the most recent attempt was rejected, surfaced
+                to the model alongside the rejected text(s).
 
         Returns:
             The freshly generated value (also written to ``row[field_name]``).
@@ -394,9 +445,18 @@ class SemanticGenerator:
         """
         field_def = self.schema.entities[entity_name].fields[field_name]
         assert isinstance(field_def, LLMField)  # curation only regenerates llm fields
-        prompt = build_prompt(field_def, row, related_rows)
+        prompt = build_prompt(
+            field_def,
+            row,
+            related_rows,
+            rejected_values=rejected_values,
+            rejection_reason=rejection_reason,
+        )
+        temperature = self.config.temperature_for_retry(attempt)
         semaphore = asyncio.Semaphore(self.config.max_concurrency)
-        value = await self._generate_field(entity_name, 0, field_name, prompt, semaphore)
+        value = await self._generate_field(
+            entity_name, 0, field_name, prompt, semaphore, temperature=temperature
+        )
         row[field_name] = value
         return value
 
@@ -455,12 +515,19 @@ class SemanticGenerator:
         fname: str,
         prompt: str,
         semaphore: asyncio.Semaphore,
+        temperature: float | None = None,
     ) -> str:
-        """Generate one field, retrying each provider then falling back in order."""
+        """Generate one field, retrying each provider then falling back in order.
+
+        Args:
+            temperature: Overrides ``config.temperature`` for this call. Used by the
+                regeneration path to escalate temperature per retry; ``None`` keeps the
+                configured baseline (the bulk-generation behaviour).
+        """
         attempts: list[ProviderAttempt] = []
         for spec in self.config.provider_chain():
             try:
-                return await self._generate_with_retry(spec, prompt, semaphore)
+                return await self._generate_with_retry(spec, prompt, semaphore, temperature)
             except Exception as exc:  # noqa: BLE001 - recorded and surfaced structurally
                 attempts.append(
                     ProviderAttempt(provider=spec.provider, model=spec.model, error=str(exc))
@@ -470,9 +537,21 @@ class SemanticGenerator:
         )
 
     async def _generate_with_retry(
-        self, spec: ProviderSpec, prompt: str, semaphore: asyncio.Semaphore
+        self,
+        spec: ProviderSpec,
+        prompt: str,
+        semaphore: asyncio.Semaphore,
+        temperature: float | None = None,
     ) -> str:
-        """Call one provider, retrying with exponential backoff up to ``max_retries``."""
+        """Call one provider, retrying with exponential backoff up to ``max_retries``.
+
+        Args:
+            temperature: Sampling temperature for this call; ``None`` uses the configured
+                baseline. The regeneration path passes an escalated value here.
+        """
+        effective_temperature = (
+            temperature if temperature is not None else self.config.temperature
+        )
         last_error: Exception | None = None
         for attempt in range(self.config.max_retries + 1):
             try:
@@ -481,7 +560,8 @@ class SemanticGenerator:
                         prompt,
                         model=spec.model,
                         provider=spec.provider,
-                        temperature=self.config.temperature,
+                        temperature=effective_temperature,
+                        timeout=self.config.request_timeout_seconds,
                     )
             except Exception as exc:  # noqa: BLE001 - retried, then bubbled to fallback
                 last_error = exc

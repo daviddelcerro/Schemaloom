@@ -25,7 +25,59 @@ pip install synthetic-data-generator  # not yet published
 
 ## Quickstart
 
-_To be written once the CLI/library/API surface stabilizes._
+The CLI has two commands: `validate` (load and check a schema) and `generate` (run
+the pipeline and write the dataset). Both take a schema path.
+
+### Validate a schema
+
+Loads and validates the schema only — no generation, no provider calls — and prints
+the entity and per-entity field generation order:
+
+```bash
+sdg validate examples/schemas/emails.yaml
+```
+
+```text
+Schema 'emails_between_people' is valid.
+  entities: 2
+  fields:   9
+
+Entity generation order:
+  1. person
+  2. email_message
+
+Field generation order (per entity):
+  person: person_id -> full_name -> email -> age -> department
+  email_message: message_id -> sent_at -> subject -> body
+```
+
+### Generate a dataset
+
+`examples/schemas/people.yaml` is purely structural (Faker + statistical rules, no
+free-text fields), so it generates fully offline — **no LLM provider or API key
+required**:
+
+```bash
+sdg generate examples/schemas/people.yaml --output-dir out --rows person=20
+```
+
+This writes `out/person.jsonl` and prints a run summary. Useful flags:
+`--seed` (override the schema seed), `--rows entity=N` (per-entity count override,
+repeatable), `--format` (currently `jsonl`), and `--quiet` / `--verbose` for progress
+output. The command exits non-zero only if an entity delivered zero usable rows.
+
+Schemas with `llm` fields (e.g. `examples/schemas/emails.yaml`) call an LLM for their
+free-text fields, so `generate` needs a provider and credentials. Select the provider
+and model, and set the provider's standard API key environment variable (or run a
+local Ollama server):
+
+```bash
+export OPENAI_API_KEY=...   # provider key comes from the environment, never the schema
+sdg generate examples/schemas/emails.yaml --provider openai --model gpt-4o-mini
+```
+
+Running locally from a source checkout (before installing the package), use
+`python -m sdg` in place of `sdg`, e.g. `python -m sdg validate examples/schemas/emails.yaml`.
 
 ## Schema reference
 
