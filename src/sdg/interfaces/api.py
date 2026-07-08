@@ -1,0 +1,201 @@
+"""FastAPI application: REST endpoints + SSE progress streaming over the run lifecycle.
+
+This is a thin adapter over :mod:`sdg.runs`. It maps HTTP request bodies onto the same
+:class:`~sdg.runs.RunConfig` the CLI and library express, starts runs through a single
+process-wide :class:`~sdg.runs.RunManager`, and exposes their state, progress stream, and
+cancellation. It reimplements no generation, curation, or run logic.
+
+Endpoints:
+
+- ``POST /runs`` — start a run from an inline schema (for a hosted UI with no filesystem)
+  or a server-side schema path; returns the created run (``201``).
+- ``GET /runs`` — list all runs.
+- ``GET /runs/{id}`` — a run's current state (polling always works; SSE is not the only
+  way to learn the outcome).
+- ``GET /runs/{id}/events`` — Server-Sent Events progress stream, terminated by a final
+  ``run_completed`` event so clients stop listening.
+- ``POST /runs/{id}/cancel`` — request graceful cancellation.
+
+Secrets: the request body **never** accepts a provider API key, and no key is ever placed
+in a response, error, or log. Provider credentials come from the server environment only
+(``litellm`` standard variables), read downstream — exactly as for the CLI. The provider
+is a named enum (reused from the CLI) so the design is not built around one global key.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Optional, Union
+
+import yaml
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..runs import RunConfig, RunManager, run_to_dict
+from ..schema.loader import SchemaValidationError, load_schema_from_dict
+from .cli import OutputFormat, Provider
+
+app = FastAPI(
+    title="Synthetic Data Generator",
+    summary="Start, observe, and cancel synthetic-dataset generation runs.",
+)
+
+# Runs live in memory for the lifetime of this process (see sdg.runs for the persistence
+# non-goal). One manager backs every request.
+manager = RunManager()
+
+
+class CreateRunRequest(BaseModel):
+    """Body for ``POST /runs``.
+
+    Exactly one schema source must be given: ``schema`` (inline content, for a hosted UI
+    with no server filesystem) or ``schema_path`` (a path on the server, for self-hosted
+    use). The remaining fields map onto :class:`~sdg.runs.RunConfig`. There is deliberately
+    **no API-key field**: provider credentials come from the server environment.
+
+    Attributes:
+        inline_schema: Inline schema content, as a parsed mapping or a raw YAML/JSON
+            string. Exposed as the JSON key ``schema``.
+        schema_path: Path to a schema file on the server.
+        rows: Per-entity row-count overrides.
+        seed: Structural-generation seed override.
+        provider: LLM provider name (from the shared provider enum).
+        model: Model name within the provider.
+        output_format: Export format.
+        batch_size: Rows per batch.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    inline_schema: Union[dict[str, Any], str, None] = Field(default=None, alias="schema")
+    schema_path: Optional[str] = None
+    rows: dict[str, int] = Field(default_factory=dict)
+    seed: Optional[int] = None
+    provider: Provider = Provider.OLLAMA
+    model: str = "llama3"
+    output_format: OutputFormat = OutputFormat.JSONL
+    batch_size: int = Field(default=50, gt=0)
+
+
+def _resolve_schema_path(request: CreateRunRequest) -> str:
+    """Return a filesystem path for the run's schema, validating inline content first.
+
+    An inline schema is validated (fail fast with ``422`` and the aggregated,
+    human-readable messages) and then materialised to a temp file, because the pipeline
+    loads schemas from a path. A server-side ``schema_path`` is checked for existence.
+
+    Args:
+        request: The parsed request body.
+
+    Returns:
+        A path the run can generate from.
+
+    Raises:
+        HTTPException: ``422`` if no schema (or both sources) are given, the inline schema
+            is unparsable or invalid, or the given path does not exist.
+    """
+    if request.inline_schema is not None and request.schema_path is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="provide either 'schema' (inline) or 'schema_path', not both",
+        )
+    if request.schema_path is not None:
+        if not Path(request.schema_path).exists():
+            raise HTTPException(
+                status_code=422, detail=f"schema file not found: {request.schema_path}"
+            )
+        return request.schema_path
+    if request.inline_schema is None:
+        raise HTTPException(
+            status_code=422,
+            detail="a schema is required: pass 'schema' (inline) or 'schema_path'",
+        )
+
+    data = request.inline_schema
+    if isinstance(data, str):
+        try:
+            data = yaml.safe_load(data)  # a JSON string is valid YAML too
+        except yaml.YAMLError as exc:
+            raise HTTPException(status_code=422, detail=f"invalid schema: {exc}") from exc
+    try:
+        load_schema_from_dict(data)  # validate before starting a run
+    except SchemaValidationError as exc:
+        raise HTTPException(
+            status_code=422, detail={"schema_errors": exc.messages}
+        ) from exc
+
+    fd, path = tempfile.mkstemp(suffix=".json", prefix="sdg-schema-")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    return path
+
+
+@app.post("/runs", status_code=201)
+async def create_run(request: CreateRunRequest) -> dict[str, Any]:
+    """Start a run and return its initial state (``201``)."""
+    schema_path = _resolve_schema_path(request)
+    config = RunConfig(
+        seed=request.seed,
+        row_overrides=request.rows,
+        provider=request.provider.value,
+        model=request.model,
+        output_format=request.output_format.value,
+        batch_size=request.batch_size,
+    )
+    run = manager.start(schema_path, config)
+    return run_to_dict(run)
+
+
+@app.get("/runs")
+async def list_runs() -> list[dict[str, Any]]:
+    """List every run (no pagination)."""
+    return [run_to_dict(run) for run in manager.list()]
+
+
+@app.get("/runs/{run_id}")
+async def get_run(run_id: str) -> dict[str, Any]:
+    """Return one run's current state, or ``404`` if unknown."""
+    run = manager.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"unknown run: {run_id}")
+    return run_to_dict(run)
+
+
+@app.post("/runs/{run_id}/cancel")
+async def cancel_run(run_id: str) -> dict[str, Any]:
+    """Request graceful cancellation.
+
+    Returns the updated run, ``404`` if unknown, or ``409`` if the run is no longer in a
+    cancellable state (already completed, failed, or cancelled).
+    """
+    run = manager.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"unknown run: {run_id}")
+    if not manager.cancel(run_id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"run {run_id} is not in a cancellable state ({run.status.value})",
+        )
+    return run_to_dict(manager.get(run_id))  # type: ignore[arg-type]
+
+
+@app.get("/runs/{run_id}/events")
+async def stream_events(run_id: str) -> StreamingResponse:
+    """Stream a run's progress as Server-Sent Events.
+
+    Each event is emitted as ``data: <json>\\n\\n``; the stream ends after the terminal
+    ``run_completed`` event. Returns ``404`` if the run is unknown.
+    """
+    if manager.get(run_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown run: {run_id}")
+
+    async def event_stream() -> Any:
+        async for event in manager.subscribe(run_id):
+            # default=str keeps serialisation robust to any non-JSON-native field value.
+            yield f"data: {json.dumps(event.to_dict(), default=str)}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")

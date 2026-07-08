@@ -40,7 +40,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
 from .curation.dedup import EmbeddingModel, SemanticDeduplicator
@@ -66,6 +66,59 @@ _logger = logging.getLogger(__name__)
 _CHECK_VALIDATION = "validation"
 _CHECK_DEDUP = "dedup"
 _CHECK_CONSISTENCY = "consistency"
+
+# Progress event types the pipeline emits. These are plain strings (not an enum) to keep
+# this module framework-agnostic and free of any dependency on the run-lifecycle layer;
+# ``runs.py`` maps them onto its own typed ``RunEvent`` vocabulary.
+EVENT_BATCH_PROGRESS = "batch_progress"
+EVENT_ROW_CURATED = "row_curated"
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    """A single, framework-agnostic progress signal emitted during generation.
+
+    The pipeline reports progress additively through an emitter callback *and* the
+    existing module logging — neither replaces the other. Consumers (the run-lifecycle
+    layer, and through it the API/UI) translate these into their own event types.
+
+    Attributes:
+        event_type: One of :data:`EVENT_BATCH_PROGRESS` or :data:`EVENT_ROW_CURATED`.
+        payload: JSON-serialisable details for the event (see the emit sites for the
+            exact keys per type).
+    """
+
+    event_type: str
+    payload: dict[str, Any]
+
+
+# An emitter consumes progress events; the default discards them so the CLI/library path
+# is completely unaffected.
+ProgressEmitter = Callable[[ProgressEvent], None]
+
+# A cancellation probe, checked between batches. The default never cancels.
+CancelCheck = Callable[[], bool]
+
+
+def _noop_emitter(event: ProgressEvent) -> None:
+    """Default progress emitter: discards every event."""
+
+
+def _never_cancel() -> bool:
+    """Default cancellation probe: never requests cancellation."""
+    return False
+
+
+def _row_accepted_event(entity_name: str, row_id: Any, row: dict) -> ProgressEvent:
+    """Build the progress event for a row that passed curation (or needed none).
+
+    The full accepted row is included so a consumer can render a rolling preview
+    without a second fetch; ``row`` holds only already-generated, exportable values.
+    """
+    return ProgressEvent(
+        EVENT_ROW_CURATED,
+        {"entity": entity_name, "row_id": row_id, "accepted": True, "row": dict(row)},
+    )
 
 
 @dataclass(frozen=True)
@@ -267,6 +320,8 @@ def generate_dataset(
     consistency_checker: Union[ConsistencyChecker, None] = None,
     diversity_analyzer: Union[DiversityAnalyzer, None] = None,
     embedding_model: Union[EmbeddingModel, None] = None,
+    progress: ProgressEmitter = _noop_emitter,
+    cancel_check: CancelCheck = _never_cancel,
 ) -> GenerationSummary:
     """Generate a curated dataset from a schema file and write it to disk.
 
@@ -297,6 +352,14 @@ def generate_dataset(
         embedding_model: Shared embedding model for the default dedup/diversity
             components. ``None`` lets each build the default lazily-loaded model.
             Ignored for a component passed in explicitly.
+        progress: Optional emitter called with a :class:`ProgressEvent` as each row is
+            curated and each batch is exported. Additive to the module logging (it does
+            not replace or duplicate it); defaults to a no-op so the CLI/library path is
+            unaffected. The run-lifecycle layer supplies a real emitter to feed the API.
+        cancel_check: Optional predicate polled once *before* each batch. When it returns
+            ``True`` generation stops gracefully: the in-flight batch is never abandoned
+            mid-way, already-exported batches are kept, and the returned summary reflects
+            the partial (delivered-so-far) counts. Defaults to never cancelling.
 
     Returns:
         A :class:`GenerationSummary` with per-entity requested/delivered counts, the
@@ -341,6 +404,12 @@ def generate_dataset(
         generated: GeneratedData = {name: [] for name in schema.entities}
         with JsonlExporter(out_dir) as exporter:
             for entity_name, batch in structural_gen.iter_batches(batch_size):
+                # Graceful cancellation: honour a request at the batch boundary so the
+                # in-flight batch is never abandoned half-written and every batch already
+                # exported is kept.
+                if cancel_check():
+                    _logger.info("cancellation requested; stopping after exported batches")
+                    break
                 start_index = rows_per_entity[entity_name]
                 batch_failures = await _fill_batch(
                     semantic_gen, schema, entity_name, generated, batch, start_index
@@ -358,6 +427,7 @@ def generate_dataset(
                     consistency_checker=consistency_checker,
                     max_retries=max_retries,
                     stats=stats,
+                    progress=progress,
                 )
                 discards.extend(batch_discards)
                 diversity.extend(
@@ -367,6 +437,18 @@ def generate_dataset(
                 exporter.write(entity_name, accepted)
                 generated[entity_name].extend(accepted)
                 rows_per_entity[entity_name] += len(accepted)
+                progress(
+                    ProgressEvent(
+                        EVENT_BATCH_PROGRESS,
+                        {
+                            "entity": entity_name,
+                            "rows_processed": rows_per_entity[entity_name],
+                            "rows_requested": rows_requested[entity_name],
+                            "accepted": len(accepted),
+                            "discarded": len(batch_discards),
+                        },
+                    )
+                )
 
     asyncio.run(_run())
     return GenerationSummary(
@@ -433,18 +515,23 @@ async def _curate_batch(
     consistency_checker: ConsistencyChecker,
     max_retries: int,
     stats: _CurationStats,
+    progress: ProgressEmitter = _noop_emitter,
 ) -> tuple[list[dict], list[DiscardRecord]]:
     """Curate one batch, returning the accepted rows and any discards.
 
     Rows are curated in order so that a row accepted earlier is registered with the
     deduplicator before a later row in the same batch is checked against it.
     """
-    llm_fields = _llm_field_order(schema, entity_name)
-    if not llm_fields:
-        return list(batch), []  # structural-only entity: nothing to curate
-
     entity = schema.entities[entity_name]
     id_field = next(iter(entity.fields))
+    llm_fields = _llm_field_order(schema, entity_name)
+    if not llm_fields:
+        # Structural-only entity: nothing to curate, but still report each row so the
+        # progress stream previews rows for every entity, not just llm-bearing ones.
+        for row in batch:
+            progress(_row_accepted_event(entity_name, row.get(id_field), row))
+        return list(batch), []
+
     # Index over the relation targets plus this entity's rows so far and the batch, so
     # cross-relation context resolves for every row being curated.
     index_source: GeneratedData = dict(generated)
@@ -475,6 +562,7 @@ async def _curate_batch(
             for field_name, embedding in outcome.embeddings.items():
                 deduplicator.register(entity_name, field_name, embedding)
             accepted.append(row)
+            progress(_row_accepted_event(entity_name, row_id, row))
             continue
         _logger.info(
             "curation discarded row: entity=%r row_id=%r field=%r check=%s reason=%s",
@@ -483,6 +571,19 @@ async def _curate_batch(
             outcome.field,
             outcome.check,
             outcome.reason,
+        )
+        progress(
+            ProgressEvent(
+                EVENT_ROW_CURATED,
+                {
+                    "entity": entity_name,
+                    "row_id": row_id,
+                    "accepted": False,
+                    "field": outcome.field,
+                    "check": outcome.check,
+                    "reason": outcome.reason,
+                },
+            )
         )
         discards.append(
             DiscardRecord(
