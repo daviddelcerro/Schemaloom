@@ -70,4 +70,18 @@ describe("RunConfigForm", () => {
     await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
     expect(createRun.mock.calls[0][0].seed).toBe(7);
   });
+
+  it("sends the selected output format", async () => {
+    createRun.mockResolvedValue({ id: "run-3", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+
+    // Defaults to jsonl; the radio group reflects the choice.
+    const csv = screen.getByRole("radio", { name: "CSV" });
+    fireEvent.click(csv);
+    expect(csv).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0].output_format).toBe("csv");
+  });
 });

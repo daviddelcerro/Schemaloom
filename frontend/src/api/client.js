@@ -118,6 +118,48 @@ export async function cancelRun(id) {
 }
 
 /**
+ * @typedef {Object} RunFile
+ * @property {string} filename    Name of the output file (e.g. "person.csv").
+ * @property {string} entity      Entity the file holds (the filename without extension).
+ * @property {number} size_bytes  Current size on disk (grows mid-run).
+ *
+ * @typedef {Object} RunFilesResponse
+ * @property {string} run_status  The run's status, so a mid-run listing can be labelled partial.
+ * @property {RunFile[]} files
+ */
+
+/**
+ * List a run's output files (GET /runs/{id}/files).
+ *
+ * Safe mid-run: exporters flush per batch, so this can return a partial listing; the
+ * `run_status` field says whether the run is still going. Rejects on network/other failure.
+ *
+ * @param {string} id
+ * @returns {Promise<RunFilesResponse>}
+ */
+export async function listRunFiles(id) {
+  const response = await fetch(`${BASE_URL}/runs/${id}/files`);
+  if (!response.ok) {
+    throw new Error(`Failed to list files for run ${id} (${response.status})`);
+  }
+  return response.json();
+}
+
+/**
+ * Build the download URL for one of a run's output files (GET /runs/{id}/files/{filename}).
+ *
+ * Returned as a plain URL for a real anchor navigation — the endpoint needs no auth headers,
+ * so a link download is simpler and more robust than a fetch-then-blob dance.
+ *
+ * @param {string} id
+ * @param {string} filename
+ * @returns {string}
+ */
+export function runFileUrl(id, filename) {
+  return `${BASE_URL}/runs/${encodeURIComponent(id)}/files/${encodeURIComponent(filename)}`;
+}
+
+/**
  * Subscribe to a run's SSE progress stream (GET /runs/{id}/events).
  *
  * Invokes `onEvent` per parsed event; the backend ends the stream with a terminal

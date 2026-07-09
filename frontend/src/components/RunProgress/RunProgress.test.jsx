@@ -2,12 +2,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 import RunProgress from "./RunProgress.jsx";
-import { getRun, cancelRun, subscribeToRunEvents } from "../../api/client.js";
+import { getRun, cancelRun, subscribeToRunEvents, listRunFiles } from "../../api/client.js";
 
 vi.mock("../../api/client.js", () => ({
   getRun: vi.fn(),
   cancelRun: vi.fn(),
   subscribeToRunEvents: vi.fn(),
+  // Default: an empty completed listing; individual tests override per case.
+  listRunFiles: vi.fn(() => Promise.resolve({ run_status: "completed", files: [] })),
+  runFileUrl: vi.fn((id, filename) => `http://api/runs/${id}/files/${filename}`),
 }));
 
 const ENTITY_ORDER = ["person", "email_message"];
@@ -163,6 +166,43 @@ describe("RunProgress", () => {
     render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
     await waitFor(() => expect(screen.getByText(/run complete/i)).toBeInTheDocument());
     expect(subscribeToRunEvents).not.toHaveBeenCalled();
+  });
+
+  it("lists output files once the run reaches a terminal status", async () => {
+    getRun.mockResolvedValue(RUNNING_RUN);
+    listRunFiles.mockResolvedValue({
+      run_status: "completed",
+      files: [{ filename: "person.jsonl", entity: "person", size_bytes: 2048 }],
+    });
+    const stream = wireStream();
+    render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
+    await waitFor(() => expect(stream.hasHandler()).toBe(true));
+
+    stream.emit({
+      event_type: "run_completed",
+      payload: { run_id: "run-1", status: "completed", summary: null, error: null },
+    });
+
+    await waitFor(() => expect(listRunFiles).toHaveBeenCalledWith("run-1"));
+    expect(await screen.findByText("person.jsonl")).toBeInTheDocument();
+    expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /download/i });
+    expect(link).toHaveAttribute("href", "http://api/runs/run-1/files/person.jsonl");
+  });
+
+  it("labels a mid-run listing as partial and refreshes on demand", async () => {
+    getRun.mockResolvedValue(RUNNING_RUN);
+    listRunFiles.mockResolvedValue({
+      run_status: "running",
+      files: [{ filename: "person.jsonl", entity: "person", size_bytes: 512 }],
+    });
+    wireStream();
+    render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
+    await waitFor(() => expect(getRun).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await waitFor(() => expect(listRunFiles).toHaveBeenCalledWith("run-1"));
+    expect(await screen.findByText(/partial — run still in progress/i)).toBeInTheDocument();
   });
 
   it("cancels via the API and disables the button immediately", async () => {

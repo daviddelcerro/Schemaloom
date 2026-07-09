@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getRun, cancelRun, subscribeToRunEvents } from "../../api/client.js";
+import {
+  getRun,
+  cancelRun,
+  subscribeToRunEvents,
+  listRunFiles,
+  runFileUrl,
+} from "../../api/client.js";
 
 // Live run monitor. It hydrates from GET /runs/{id} first (poll-safe, so a terminal run
 // reloaded from scratch still shows its outcome) and only then opens the SSE stream — a
@@ -38,9 +44,40 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
   // back to a one-shot poll so the panel doesn't sit forever on stale state.
   const [streamDropped, setStreamDropped] = useState(false);
 
+  // Output-files listing (downloads). Fetched on demand only — never interval-polled: the
+  // SSE stream is the live channel; this is a secondary, manual/terminal view.
+  const [files, setFiles] = useState(null); // null = not fetched yet; [] = fetched, empty
+  const [filesStatus, setFilesStatus] = useState(null);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [filesError, setFilesError] = useState(null);
+
   // Latest status in a ref so the poll fallback reads the current value without re-binding.
   const statusRef = useRef(status);
   statusRef.current = status;
+
+  const refreshFiles = useCallback(async () => {
+    setFilesLoading(true);
+    setFilesError(null);
+    try {
+      const data = await listRunFiles(runId);
+      setFiles(data.files);
+      setFilesStatus(data.run_status);
+    } catch (err) {
+      setFilesError(err.message || "Could not list output files.");
+    } finally {
+      setFilesLoading(false);
+    }
+  }, [runId]);
+
+  // Fetch the file list exactly once when the run first reaches a terminal status, on top of
+  // any manual refreshes the user triggered mid-run.
+  const terminalFetchedRef = useRef(false);
+  useEffect(() => {
+    if (TERMINAL.has(status) && !terminalFetchedRef.current) {
+      terminalFetchedRef.current = true;
+      refreshFiles();
+    }
+  }, [status, refreshFiles]);
 
   useEffect(() => {
     let cancelledEffect = false;
@@ -234,6 +271,15 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
         rejections={rejections}
         open={feedOpen}
         onToggle={() => setFeedOpen((v) => !v)}
+      />
+
+      <DownloadsPanel
+        runId={runId}
+        files={files}
+        runStatus={filesStatus}
+        loading={filesLoading}
+        error={filesError}
+        onRefresh={refreshFiles}
       />
 
       {isTerminal && (
@@ -516,6 +562,110 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
 
 function formatSimilarity(value) {
   return typeof value === "number" ? value.toFixed(3) : "—";
+}
+
+function DownloadsPanel({ runId, files, runStatus, loading, error, onRefresh }) {
+  const partial = runStatus != null && runStatus !== "completed";
+  return (
+    <div className="rounded-lg border border-line bg-surface">
+      <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          <span className="text-body text-ink-secondary">Output files</span>
+          {partial && (
+            <span className="text-caption text-ink-secondary">partial — run still in progress</span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          className="rounded-md border border-line-strong px-2.5 py-1 text-caption text-ink-secondary transition hover:text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {loading ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
+      <div className="border-t border-line px-4 py-3">
+        {error ? (
+          <p role="alert" className="border-l-[3px] border-error pl-2 text-caption text-error">
+            {error}
+          </p>
+        ) : files === null ? (
+          <p className="text-caption text-ink-tertiary">Refresh to list output files.</p>
+        ) : files.length === 0 ? (
+          <p className="text-caption text-ink-tertiary">No files written yet.</p>
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {files.map((file) => (
+              <DownloadRow key={file.filename} runId={runId} file={file} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DownloadRow({ runId, file }) {
+  const [rowError, setRowError] = useState(null);
+  const href = runFileUrl(runId, file.filename);
+
+  async function handleClick(event) {
+    // Real anchor for right-click / middle-click; on a normal click we first probe so a
+    // (near-impossible) 404 surfaces on this row instead of navigating to an error page.
+    event.preventDefault();
+    setRowError(null);
+    try {
+      const res = await fetch(href, { method: "HEAD" });
+      if (!res.ok) {
+        setRowError(res.status === 404 ? "File no longer available." : `Download failed (${res.status}).`);
+        return;
+      }
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = file.filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch {
+      setRowError("Download failed.");
+    }
+  }
+
+  return (
+    <li className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="truncate font-mono text-code text-ink-primary">{file.filename}</span>
+          <span className="shrink-0 font-mono text-caption text-ink-tertiary">{file.entity}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          <span className="font-mono tabular-nums text-caption text-ink-secondary">
+            {formatBytes(file.size_bytes)}
+          </span>
+          <a
+            href={href}
+            download={file.filename}
+            onClick={handleClick}
+            className="rounded border border-line-strong px-2 py-0.5 text-caption text-ink-secondary transition hover:text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+          >
+            Download
+          </a>
+        </div>
+      </div>
+      {rowError && (
+        <p role="alert" className="border-l-[3px] border-error pl-2 text-caption text-error">
+          {rowError}
+        </p>
+      )}
+    </li>
+  );
+}
+
+function formatBytes(bytes) {
+  if (typeof bytes !== "number" || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function emptyEntity() {

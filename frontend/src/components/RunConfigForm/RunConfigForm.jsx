@@ -19,6 +19,14 @@ const DEFAULT_MODEL = {
 
 const DEFAULT_BATCH_SIZE = 50;
 
+// Implemented export formats only. Value is the string the backend's exporter map keys on;
+// label is what the segmented control shows.
+const OUTPUT_FORMATS = [
+  ["jsonl", "JSONL"],
+  ["csv", "CSV"],
+  ["json", "JSON"],
+];
+
 /**
  * @param {Object} props
  * @param {import("../../api/client.js").ValidationReport} props.report
@@ -41,6 +49,7 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
   const [provider, setProvider] = useState("ollama");
   const [model, setModel] = useState(DEFAULT_MODEL.ollama);
   const [modelEdited, setModelEdited] = useState(false);
+  const [outputFormat, setOutputFormat] = useState("jsonl");
   const [seed, setSeed] = useState("");
   const [batchSize, setBatchSize] = useState(String(DEFAULT_BATCH_SIZE));
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -79,7 +88,7 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
       rows: Object.fromEntries(entityOrder.map((name) => [name, Number(rows[name])])),
       provider,
       model: model.trim(),
-      output_format: "jsonl",
+      output_format: outputFormat,
     };
     if (seed.trim() !== "") {
       body.seed = Number(seed);
@@ -189,6 +198,39 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
             </div>
           </div>
           {modelError && <FieldError message={modelError} />}
+
+          <div className="flex flex-col gap-1.5">
+            <span id="output-format-label" className="text-body text-ink-secondary">
+              Output format
+            </span>
+            <div
+              role="radiogroup"
+              aria-labelledby="output-format-label"
+              className="inline-flex w-fit overflow-hidden rounded-md border border-line"
+            >
+              {OUTPUT_FORMATS.map(([value, label]) => {
+                const selected = outputFormat === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setOutputFormat(value)}
+                    className={[
+                      "border-l border-line px-3 py-1.5 font-mono text-code first:border-l-0",
+                      "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-line-focus",
+                      selected
+                        ? "bg-accent text-ink-on-accent"
+                        : "bg-surface-inset text-ink-secondary hover:text-ink-primary",
+                    ].join(" ")}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="seed" className="text-body text-ink-secondary">
