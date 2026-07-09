@@ -2,12 +2,29 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 import SchemaEditor from "./SchemaEditor.jsx";
-import { validateSchema } from "../../api/client.js";
+import { validateSchema, getDslCatalog } from "../../api/client.js";
 
 // The API client is mocked — these tests never touch a real backend.
 vi.mock("../../api/client.js", () => ({
   validateSchema: vi.fn(),
+  getDslCatalog: vi.fn(),
 }));
+
+// A tiny catalog so the assisted-editing wiring (fetched once on mount) has something to read.
+const CATALOG = {
+  tags: {
+    faker: {
+      fields: [
+        { name: "generation_type", type: "string", required: true, description: 'Always "faker".' },
+        { name: "provider", type: "string", required: true, description: "A Faker provider.", closed_list: false },
+      ],
+    },
+    normal: {
+      fields: [{ name: "round", type: "string", required: false, description: null }],
+    },
+  },
+  constraint_grammar: { supported: ["!= <relation_name>"], note: "..." },
+};
 
 const SUCCESS_REPORT = {
   name: "emails_between_people",
@@ -34,6 +51,7 @@ const SUCCESS_REPORT = {
 describe("SchemaEditor", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getDslCatalog.mockResolvedValue(CATALOG);
   });
 
   it("renders the editor and a Validate button", () => {
@@ -97,5 +115,40 @@ describe("SchemaEditor", () => {
     expect(alert).toHaveTextContent(/std must be greater than 0/i);
     // Failure clears any prior graph.
     expect(onValidatedReport).toHaveBeenCalledWith(null);
+    // A legacy-shaped error (no `type`) is not fixable, so no quick-fix action appears.
+    expect(within(alert).queryByRole("button", { name: /did you mean/i })).toBeNull();
+  });
+
+  it("renders the snippet insert buttons above the editor", () => {
+    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "+ Entity" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "+ Field" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "+ Relation" })).toBeInTheDocument();
+  });
+
+  it("offers a literal_error quick-fix and re-validates when applied", async () => {
+    validateSchema.mockResolvedValue({
+      ok: false,
+      errors: [
+        {
+          entity: "person",
+          field: "age",
+          key: "round",
+          message: "Input should be 'nearest', 'floor' or 'ceil' (got 'nearset')",
+          type: "literal_error",
+          input: "nearset",
+          ctx: { expected: "'nearest', 'floor' or 'ceil'" },
+        },
+      ],
+    });
+    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
+
+    const fixButton = await screen.findByRole("button", { name: "Did you mean 'nearest'?" });
+    // First validation ran once; applying the fix triggers a second validation automatically.
+    await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(1));
+    fireEvent.click(fixButton);
+    await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(2));
   });
 });

@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { yaml } from "@codemirror/lang-yaml";
 
-import { validateSchema } from "../../api/client.js";
+import { getDslCatalog, validateSchema } from "../../api/client.js";
 import { DEFAULT_SCHEMA, DEFAULT_SCHEMA_NAME } from "../../data/defaultSchema.js";
+import { buildSchemaExtensions, insertSnippet, SNIPPETS } from "./schemaAssist.js";
+import { buildFix, applyFix } from "./quickFix.js";
 
 // The editor uses a manual "Validate" button rather than debounced on-type validation.
 // Deliberate for this first pass: it is simpler, avoids spamming the backend (and, on the
@@ -29,17 +31,39 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
   const [status, setStatus] = useState("idle");
   const [report, setReport] = useState(null);
   const [errors, setErrors] = useState([]);
+  // The DSL catalog powers autocomplete, hover, and the missing-key quick-fix. It is static
+  // per backend build, so it is fetched once on mount and cached; every feature reads this
+  // copy, never refetching per keystroke. A failed fetch leaves it null and the assisted
+  // features degrade gracefully rather than blocking editing.
+  const [catalog, setCatalog] = useState(null);
+  const viewRef = useRef(null);
 
-  async function handleValidate() {
+  useEffect(() => {
+    let cancelled = false;
+    getDslCatalog()
+      .then((value) => {
+        if (!cancelled) setCatalog(value);
+      })
+      .catch(() => {
+        // Assisted editing is optional; validation still works without the catalog.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const extensions = useMemo(() => [yaml(), ...buildSchemaExtensions(catalog)], [catalog]);
+
+  async function runValidation(text) {
     setStatus("validating");
     try {
-      const result = await validateSchema(content);
+      const result = await validateSchema(text);
       if (result.ok) {
         setReport(result.report);
         setErrors([]);
         setStatus("success");
         onValidatedReport?.(result.report);
-        onValidatedContent?.(content);
+        onValidatedContent?.(text);
       } else {
         setReport(null);
         setErrors(result.errors);
@@ -58,6 +82,18 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     }
   }
 
+  // Applying a quick-fix is a scoped text transform followed by an automatic re-validation —
+  // the same result the user would get from clicking "Run validation" after editing by hand.
+  function handleApplyFix(fix) {
+    const next = applyFix(content, fix);
+    setContent(next);
+    runValidation(next);
+  }
+
+  function handleInsert(template) {
+    insertSnippet(viewRef.current, template);
+  }
+
   return (
     <section className="flex flex-col gap-3" aria-label="Schema editor">
       <div className="flex items-center justify-between">
@@ -69,7 +105,7 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         </div>
         <button
           type="button"
-          onClick={handleValidate}
+          onClick={() => runValidation(content)}
           disabled={status === "validating"}
           className="rounded-md bg-accent px-4 py-2 text-body font-medium text-ink-on-accent transition hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -77,23 +113,51 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         </button>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Insert snippet">
+        <InsertButton onClick={() => handleInsert(SNIPPETS.entity)}>+ Entity</InsertButton>
+        <InsertButton onClick={() => handleInsert(SNIPPETS.fieldFaker)}>+ Field</InsertButton>
+        <InsertButton onClick={() => handleInsert(SNIPPETS.relation)}>+ Relation</InsertButton>
+      </div>
+
       <div className="overflow-hidden rounded-lg border border-line">
         <CodeMirror
           value={content}
           height="420px"
           theme="dark"
-          extensions={[yaml()]}
+          extensions={extensions}
           onChange={(value) => setContent(value)}
+          onCreateEditor={(view) => {
+            viewRef.current = view;
+          }}
           data-testid="schema-codemirror"
         />
       </div>
 
-      <ResultPanel status={status} report={report} errors={errors} />
+      <ResultPanel
+        status={status}
+        report={report}
+        errors={errors}
+        content={content}
+        catalog={catalog}
+        onApplyFix={handleApplyFix}
+      />
     </section>
   );
 }
 
-function ResultPanel({ status, report, errors }) {
+function InsertButton({ onClick, children }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-caption text-accent transition hover:border-line-focus hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+    >
+      {children}
+    </button>
+  );
+}
+
+function ResultPanel({ status, report, errors, content, catalog, onApplyFix }) {
   if (status === "idle") {
     return (
       <p
@@ -128,19 +192,31 @@ function ResultPanel({ status, report, errors }) {
           {errors.length} {errors.length === 1 ? "error" : "errors"} found
         </p>
         <ul className="mt-2 space-y-2">
-          {errors.map((error, index) => (
-            <li
-              key={index}
-              className="border-l-[3px] border-error bg-error-muted px-2.5 py-1.5"
-            >
-              <div className="flex flex-wrap gap-1.5">
-                {error.entity && <Tag label="entity" value={error.entity} tone="entity" />}
-                {error.field && <Tag label="field" value={error.field} tone="field" />}
-                {error.key && <Tag label="key" value={error.key} tone="key" />}
-              </div>
-              <p className="mt-1 text-ink-primary">{error.message}</p>
-            </li>
-          ))}
+          {errors.map((error, index) => {
+            const fix = buildFix(error, content, catalog);
+            return (
+              <li
+                key={index}
+                className="border-l-[3px] border-error bg-error-muted px-2.5 py-1.5"
+              >
+                <div className="flex flex-wrap gap-1.5">
+                  {error.entity && <Tag label="entity" value={error.entity} tone="entity" />}
+                  {error.field && <Tag label="field" value={error.field} tone="field" />}
+                  {error.key && <Tag label="key" value={error.key} tone="key" />}
+                </div>
+                <p className="mt-1 text-ink-primary">{error.message}</p>
+                {fix && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyFix(fix)}
+                    className="mt-1.5 inline-flex items-center rounded border border-line-strong bg-surface-raised px-2 py-0.5 font-mono text-caption text-accent transition hover:border-line-focus hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+                  >
+                    {fix.label}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       </div>
     );

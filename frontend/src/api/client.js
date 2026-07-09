@@ -65,6 +65,39 @@ export async function validateSchema(content) {
 }
 
 /**
+ * @typedef {Object} DslFieldInfo
+ * @property {string} name          DSL key a user writes (the alias, e.g. "from").
+ * @property {string} type          Rendered type ("string"|"integer"|"float"|"boolean"|"list"|"datetime"|...).
+ * @property {boolean} required
+ * @property {?string} description  Human-readable doc, or null where the backend has none.
+ * @property {boolean} [closed_list] Only on faker.provider: false (values are not enumerated yet).
+ *
+ * @typedef {Object} DslTagInfo
+ * @property {DslFieldInfo[]} fields
+ *
+ * @typedef {Object} DslCatalog
+ * @property {Object.<string, DslTagInfo>} tags               Keyed by discriminator tag.
+ * @property {{supported: string[], note: string}} constraint_grammar
+ */
+
+/**
+ * Fetch the schema DSL catalog (GET /schema/dsl).
+ *
+ * The payload is static per backend build (introspected from the schema models), so callers
+ * fetch it once and cache it. Rejects on network/other failure so the caller can degrade the
+ * assisted-editing features gracefully rather than block editing.
+ *
+ * @returns {Promise<DslCatalog>}
+ */
+export async function getDslCatalog() {
+  const response = await fetch(`${BASE_URL}/schema/dsl`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch the DSL catalog (${response.status})`);
+  }
+  return response.json();
+}
+
+/**
  * Start a run (POST /runs). Minimal stub — see the run-configuration task.
  * @param {Object} config  Body matching the backend CreateRunRequest shape.
  * @returns {Promise<Object>} The created run's initial state.
