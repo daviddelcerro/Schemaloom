@@ -81,13 +81,14 @@ class RunEventType(str, Enum):
     """The kinds of event a run publishes.
 
     ``STATUS_CHANGED`` and ``RUN_COMPLETED`` are lifecycle events owned by
-    :class:`RunManager`; ``BATCH_PROGRESS`` and ``ROW_CURATED`` originate in the pipeline
-    (see :class:`sdg.pipeline.ProgressEvent`) and are mapped through unchanged.
+    :class:`RunManager`; ``BATCH_PROGRESS``, ``ROW_GENERATED`` and ``ROW_CURATED`` originate
+    in the pipeline (see :class:`sdg.pipeline.ProgressEvent`) and are mapped through unchanged.
     ``RUN_COMPLETED`` is always the final event, so a subscriber knows to stop listening.
     """
 
     STATUS_CHANGED = "status_changed"
     BATCH_PROGRESS = "batch_progress"
+    ROW_GENERATED = "row_generated"
     ROW_CURATED = "row_curated"
     RUN_COMPLETED = "run_completed"
 

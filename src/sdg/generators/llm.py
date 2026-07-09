@@ -33,7 +33,7 @@ from its standard environment variables; nothing in this module touches them.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -302,7 +302,11 @@ class SemanticGenerator:
 
     # -- public generation API -------------------------------------------
 
-    async def generate_all(self, structural: GeneratedData) -> GeneratedData:
+    async def generate_all(
+        self,
+        structural: GeneratedData,
+        on_row_filled: Callable[[str, dict[str, Any]], None] | None = None,
+    ) -> GeneratedData:
         """Fill every ``llm`` field of every row and return the completed data.
 
         Rows are filled in place, so the returned mapping holds the same row objects
@@ -311,6 +315,10 @@ class SemanticGenerator:
         Args:
             structural: The structural output ``{entity: [row, ...]}`` with ``llm``
                 fields still ``None``.
+            on_row_filled: Optional callback invoked with ``(entity_name, row)`` each time
+                a row's ``llm`` fields finish, so a caller can report generation progress
+                as it happens rather than only per batch. Not called for structural-only
+                entities (they have no ``llm`` fields to fill).
 
         Returns:
             The same mapping with every ``llm`` field filled.
@@ -318,12 +326,15 @@ class SemanticGenerator:
         Raises:
             FieldGenerationError: If any field exhausts all providers and retries.
         """
-        async for _ in self.iter_batches(structural, batch_size=None):
+        async for _ in self.iter_batches(structural, batch_size=None, on_row_filled=on_row_filled):
             pass
         return structural
 
     async def iter_batches(
-        self, structural: GeneratedData, batch_size: int | None = None
+        self,
+        structural: GeneratedData,
+        batch_size: int | None = None,
+        on_row_filled: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> AsyncIterator[tuple[str, list[dict[str, Any]]]]:
         """Yield ``(entity_name, batch)`` pairs as each batch's ``llm`` fields fill.
 
@@ -364,7 +375,13 @@ class SemanticGenerator:
                     await asyncio.gather(
                         *(
                             self._fill_row(
-                                ename, start + offset, row, llm_fields, indexes, semaphore
+                                ename,
+                                start + offset,
+                                row,
+                                llm_fields,
+                                indexes,
+                                semaphore,
+                                on_row_filled,
                             )
                             for offset, row in enumerate(batch)
                         )
@@ -498,6 +515,7 @@ class SemanticGenerator:
         llm_fields: list[str],
         indexes: dict[str, dict[Any, dict[str, Any]]],
         semaphore: asyncio.Semaphore,
+        on_row_filled: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         """Fill one row's ``llm`` fields in field order, in place."""
         entity = self.schema.entities[ename]
@@ -507,6 +525,8 @@ class SemanticGenerator:
             assert isinstance(field_def, LLMField)  # guaranteed by the caller's filter
             prompt = build_prompt(field_def, row, related)
             row[fname] = await self._generate_field(ename, row_index, fname, prompt, semaphore)
+        if on_row_filled is not None:
+            on_row_filled(ename, row)
 
     async def _generate_field(
         self,

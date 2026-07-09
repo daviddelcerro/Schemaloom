@@ -72,6 +72,7 @@ _CHECK_CONSISTENCY = "consistency"
 # ``runs.py`` maps them onto its own typed ``RunEvent`` vocabulary.
 EVENT_BATCH_PROGRESS = "batch_progress"
 EVENT_ROW_CURATED = "row_curated"
+EVENT_ROW_GENERATED = "row_generated"
 
 
 @dataclass(frozen=True)
@@ -395,6 +396,10 @@ def generate_dataset(
 
     rows_requested = {name: entity.count for name, entity in schema.entities.items()}
     rows_per_entity: dict[str, int] = {name: 0 for name in schema.entities}
+    # Progress counter: rows that have gone through curation (accepted OR discarded), so the
+    # bar advances per batch. rows_per_entity counts only accepted rows and feeds the summary's
+    # delivered count, which would leave the bar stuck on entities that discard/regenerate a lot.
+    rows_processed: dict[str, int] = {name: 0 for name in schema.entities}
     failures: list[GenerationFailure] = []
     discards: list[DiscardRecord] = []
     diversity: list[DiversityMetrics] = []
@@ -412,7 +417,7 @@ def generate_dataset(
                     break
                 start_index = rows_per_entity[entity_name]
                 batch_failures = await _fill_batch(
-                    semantic_gen, schema, entity_name, generated, batch, start_index
+                    semantic_gen, schema, entity_name, generated, batch, start_index, progress
                 )
                 failures.extend(batch_failures)
 
@@ -437,12 +442,13 @@ def generate_dataset(
                 exporter.write(entity_name, accepted)
                 generated[entity_name].extend(accepted)
                 rows_per_entity[entity_name] += len(accepted)
+                rows_processed[entity_name] += len(batch)
                 progress(
                     ProgressEvent(
                         EVENT_BATCH_PROGRESS,
                         {
                             "entity": entity_name,
-                            "rows_processed": rows_per_entity[entity_name],
+                            "rows_processed": rows_processed[entity_name],
                             "rows_requested": rows_requested[entity_name],
                             "accepted": len(accepted),
                             "discarded": len(batch_discards),
@@ -809,6 +815,7 @@ async def _fill_batch(
     generated: GeneratedData,
     batch: list[dict],
     start_index: int,
+    progress: ProgressEmitter = _noop_emitter,
 ) -> list[GenerationFailure]:
     """Fill one batch's ``llm`` fields, returning any per-field failures.
 
@@ -816,16 +823,27 @@ async def _fill_batch(
     raises on the first field that exhausts every provider, a failure there triggers
     a row-by-row retry so that *every* failing row is recorded and the succeeding
     rows are still filled — nothing is silently dropped.
+
+    A ``row_generated`` progress event is emitted as each row's ``llm`` fields fill, so
+    the UI can advance its per-entity bar during generation rather than only at batch end.
     """
+    id_field = next(iter(schema.entities[entity_name].fields))
+
+    def _on_row_filled(ename: str, row: dict) -> None:
+        progress(
+            ProgressEvent(EVENT_ROW_GENERATED, {"entity": ename, "row_id": row.get(id_field)})
+        )
+
     targets = _relation_targets(schema, entity_name)
     scoped: GeneratedData = {name: generated[name] for name in targets}
     scoped[entity_name] = batch
     try:
-        await semantic_gen.generate_all(scoped)
+        await semantic_gen.generate_all(scoped, on_row_filled=_on_row_filled)
         return []
     except FieldGenerationError:
         return await _fill_row_by_row(
-            semantic_gen, schema, entity_name, generated, batch, targets, start_index
+            semantic_gen, schema, entity_name, generated, batch, targets, start_index,
+            _on_row_filled,
         )
 
 
@@ -837,6 +855,7 @@ async def _fill_row_by_row(
     batch: list[dict],
     targets: set[str],
     start_index: int,
+    on_row_filled: Callable[[str, dict], None] | None = None,
 ) -> list[GenerationFailure]:
     """Fill a batch one row at a time, collecting a failure per unfillable row."""
     target_view: GeneratedData = {name: generated[name] for name in targets}
@@ -845,7 +864,7 @@ async def _fill_row_by_row(
         scoped: GeneratedData = dict(target_view)
         scoped[entity_name] = [row]
         try:
-            await semantic_gen.generate_all(scoped)
+            await semantic_gen.generate_all(scoped, on_row_filled=on_row_filled)
         except FieldGenerationError as exc:
             if exc.failure.entity != entity_name:
                 continue
