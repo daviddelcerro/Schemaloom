@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Design tokens — the single source of truth for the dark-mode palette described in
+   .claude/skills/sdg-frontend-design/SKILL.md. Tailwind's theme (tailwind.config.js) maps
+   utility classes onto these variables, so a token is defined once here and consumed as a
+   class everywhere. */
+:root {
+  /* Backgrounds */
+  --bg-canvas: #0d0f13;
+  --bg-surface: #15181f;
+  --bg-surface-raised: #1b1f28;
+  --bg-inset: #0a0c10;
+
+  /* Borders */
+  --border-default: #262b36;
+  --border-strong: #3a4152;
+  --border-focus: #818cf8;
+
+  /* Text */
+  --text-primary: #e7e9ee;
+  --text-secondary: #9aa1ae;
+  --text-tertiary: #626977;
+  --text-on-accent: #0d0f13;
+
+  /* Accent */
+  --accent: #818cf8;
+  --accent-hover: #9ba4fa;
+  --accent-muted: #818cf833;
+
+  /* Semantic */
+  --success: #4ade80;
+  --success-muted: #4ade8022;
+  --warning: #fbbf24;
+  --warning-muted: #fbbf2422;
+  --error: #f87171;
+  --error-muted: #f8717122;
+  --info: #67e8f9;
+
+  /* Field-type accents */
+  --type-faker: #67e8f9;
+  --type-rule: #fbbf24;
+  --type-llm: #c084fc;
+}
+
+@layer base {
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Inter", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+@layer components {
+  /* Faint blueprint dot-grid for canvas-level containers only (never behind dense text).
+     Kept as a utility class rather than a Tailwind plugin to stay dependency-free. */
+  .dot-grid {
+    background-image: radial-gradient(var(--border-default) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+}

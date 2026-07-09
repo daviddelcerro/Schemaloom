@@ -1,0 +1,527 @@
+import { useEffect, useRef, useState } from "react";
+
+import { getRun, cancelRun, subscribeToRunEvents } from "../../api/client.js";
+
+// Live run monitor. It hydrates from GET /runs/{id} first (poll-safe, so a terminal run
+// reloaded from scratch still shows its outcome) and only then opens the SSE stream — a
+// fresh subscription yields events from the subscribe point forward, so hydrating first is
+// what stops us from missing state. There is no phase tracker: progress is strictly
+// per-entity, driven by `batch_progress` events.
+
+const TERMINAL = new Set(["completed", "failed", "cancelled"]);
+const MAX_REJECTIONS = 50;
+
+const STATUS_STYLE = {
+  pending: { label: "Pending", cls: "border-line-strong bg-surface-raised text-ink-secondary" },
+  running: { label: "Running", cls: "border-accent bg-accent-muted text-accent" },
+  completed: { label: "Completed", cls: "border-success bg-success-muted text-success" },
+  failed: { label: "Failed", cls: "border-error bg-error-muted text-error" },
+  cancelled: { label: "Cancelled", cls: "border-warning bg-warning-muted text-warning" },
+};
+
+/**
+ * @param {Object} props
+ * @param {string} props.runId       The run to monitor.
+ * @param {string[]} props.entityOrder  Entity names in topological order (from the report).
+ * @param {() => void} props.onReset  Return to the configuration form to start another run.
+ */
+export default function RunProgress({ runId, entityOrder, onReset }) {
+  const [status, setStatus] = useState("pending");
+  const [progress, setProgress] = useState(() => initialProgress(entityOrder));
+  const [rejections, setRejections] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [error, setError] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [feedOpen, setFeedOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  // `streamDropped` marks that the SSE connection died before the terminal event; we fall
+  // back to a one-shot poll so the panel doesn't sit forever on stale state.
+  const [streamDropped, setStreamDropped] = useState(false);
+
+  // Latest status in a ref so the poll fallback reads the current value without re-binding.
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
+  useEffect(() => {
+    let cancelledEffect = false;
+    let unsubscribe;
+
+    function applyRun(run) {
+      setStatus(run.status);
+      // Seed requested counts from the run's own config so bars have a denominator before
+      // the first batch_progress arrives.
+      const requested = run.config?.rows ?? {};
+      setProgress((prev) => {
+        const next = { ...prev };
+        for (const name of Object.keys(next)) {
+          if (requested[name] != null) {
+            next[name] = { ...next[name], rows_requested: requested[name] };
+          }
+        }
+        return next;
+      });
+      if (run.summary) setSummary(run.summary);
+      if (run.error) setError(run.error);
+    }
+
+    function handleEvent(event) {
+      const { event_type: type, payload } = event;
+      if (type === "status_changed") {
+        setStatus(payload.status);
+      } else if (type === "row_generated") {
+        // Per-row generation signal: advance the faint "generated" fill as rows are filled.
+        setProgress((prev) => {
+          const cur = prev[payload.entity] ?? emptyEntity();
+          return { ...prev, [payload.entity]: { ...cur, generated: cur.generated + 1 } };
+        });
+      } else if (type === "batch_progress") {
+        // Batch boundary: reconcile the running counts to the authoritative cumulative total
+        // (rows_processed = rows that have been curated), and record the latest-batch tallies.
+        setProgress((prev) => {
+          const cur = prev[payload.entity] ?? emptyEntity();
+          return {
+            ...prev,
+            [payload.entity]: {
+              curated: payload.rows_processed,
+              generated: Math.max(cur.generated, payload.rows_processed),
+              rows_requested: payload.rows_requested,
+              accepted: payload.accepted,
+              discarded: payload.discarded,
+            },
+          };
+        });
+      } else if (type === "row_curated") {
+        // Every curated row (accepted or rejected) advances the solid "curated" fill.
+        setProgress((prev) => {
+          const cur = prev[payload.entity] ?? emptyEntity();
+          return { ...prev, [payload.entity]: { ...cur, curated: cur.curated + 1 } };
+        });
+        if (payload.accepted === false) {
+          setRejections((prev) =>
+            [
+              {
+                entity: payload.entity,
+                rowId: payload.row_id,
+                field: payload.field,
+                check: payload.check,
+                reason: payload.reason,
+              },
+              ...prev,
+            ].slice(0, MAX_REJECTIONS),
+          );
+        }
+      } else if (type === "run_completed") {
+        setStatus(payload.status);
+        setSummary(payload.summary ?? null);
+        setError(payload.error ?? null);
+      }
+    }
+
+    (async () => {
+      try {
+        const run = await getRun(runId);
+        if (cancelledEffect) return;
+        applyRun(run);
+        if (TERMINAL.has(run.status)) {
+          return; // already finished — nothing to stream
+        }
+      } catch (err) {
+        if (cancelledEffect) return;
+        setLoadError(err.message || "Could not load the run.");
+        return;
+      }
+
+      if (cancelledEffect) return;
+      unsubscribe = subscribeToRunEvents(runId, handleEvent, async () => {
+        // Stream dropped before the terminal event; reconcile once via polling.
+        if (cancelledEffect || TERMINAL.has(statusRef.current)) return;
+        setStreamDropped(true);
+        try {
+          const run = await getRun(runId);
+          if (!cancelledEffect) applyRun(run);
+        } catch {
+          /* leave streamDropped set; the notice tells the user to reload */
+        }
+      });
+    })();
+
+    return () => {
+      cancelledEffect = true;
+      if (unsubscribe) unsubscribe();
+    };
+    // ponytail: `entityOrder` is a dependency so a schema re-validation mid-run re-hydrates
+    // and re-subscribes. Harmless (getRun reconciles) but slightly wasteful; the parent
+    // keys this component by run id, so in practice it only re-runs on a genuine identity
+    // change. A ref-stabilised order would remove even that.
+  }, [runId, entityOrder]);
+
+  async function handleCancel() {
+    setCancelling(true); // disable immediately, don't wait for an event
+    try {
+      const result = await cancelRun(runId);
+      if (result.run?.status) setStatus(result.run.status);
+    } catch (err) {
+      setLoadError(err.message || "Could not cancel the run.");
+      setCancelling(false);
+    }
+  }
+
+  const isActive = status === "pending" || status === "running";
+  const isTerminal = TERMINAL.has(status);
+  const style = STATUS_STYLE[status] ?? STATUS_STYLE.pending;
+
+  return (
+    <section aria-label="Run progress" className="flex max-w-[720px] flex-col gap-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-heading font-semibold text-ink-primary">Generation</h2>
+          <span
+            role="status"
+            className={`rounded border px-2 py-0.5 text-caption font-medium ${style.cls}`}
+          >
+            {style.label}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {isActive && (
+            <button
+              type="button"
+              onClick={handleCancel}
+              disabled={cancelling}
+              className="rounded-md border border-line-strong px-3 py-1.5 text-body text-ink-secondary transition hover:border-error hover:text-error focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {cancelling ? "Cancelling…" : "Cancel run"}
+            </button>
+          )}
+          {isTerminal && (
+            <button
+              type="button"
+              onClick={onReset}
+              className="rounded-md border border-line-strong px-3 py-1.5 text-body text-ink-secondary transition hover:text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+            >
+              New run
+            </button>
+          )}
+        </div>
+      </div>
+
+      <p className="font-mono text-caption text-ink-tertiary">run {runId}</p>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-md border-l-[3px] border-error bg-error-muted px-3 py-2 text-body text-ink-primary"
+        >
+          {loadError}
+        </div>
+      )}
+
+      {streamDropped && !isTerminal && (
+        <div className="rounded-md border-l-[3px] border-warning bg-warning-muted px-3 py-2 text-caption text-ink-secondary">
+          Live updates dropped. Showing the last polled state; reload to resume streaming.
+        </div>
+      )}
+
+      <div className="rounded-lg border border-line bg-surface p-4">
+        <ul className="flex flex-col gap-3">
+          {entityOrder.map((name, index) => (
+            <EntityProgressRow key={name} index={index} name={name} data={progress[name]} />
+          ))}
+        </ul>
+      </div>
+
+      <ActivityFeed
+        rejections={rejections}
+        open={feedOpen}
+        onToggle={() => setFeedOpen((v) => !v)}
+      />
+
+      {isTerminal && (
+        <TerminalSummary
+          status={status}
+          summary={summary}
+          error={error}
+          entityOrder={entityOrder}
+        />
+      )}
+    </section>
+  );
+}
+
+function EntityProgressRow({ index, name, data }) {
+  const requested = data?.rows_requested ?? 0;
+  const generated = data?.generated ?? 0;
+  const curated = data?.curated ?? 0;
+  const accepted = data?.accepted ?? 0;
+  const discarded = data?.discarded ?? 0;
+  const pctOf = (n) => (requested > 0 ? Math.min(100, Math.round((n / requested) * 100)) : 0);
+  const genPct = pctOf(generated);
+  const curPct = pctOf(curated);
+
+  return (
+    <li>
+      <div className="mb-1 flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span aria-hidden="true" className="font-mono text-caption text-ink-tertiary">
+            {String(index + 1).padStart(2, "0")}
+          </span>
+          <span className="truncate font-mono text-code text-ink-primary">{name}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 text-caption">
+          {(accepted > 0 || discarded > 0) && (
+            <span className="font-mono">
+              <span className="text-success">+{accepted}</span>{" "}
+              <span className="text-error">-{discarded}</span>
+            </span>
+          )}
+          {/* Text cue for both phases so progress is never conveyed by colour alone. */}
+          <span className="font-mono tabular-nums text-ink-secondary">
+            gen {generated} · cur {curated} / {requested}
+          </span>
+        </div>
+      </div>
+      <div
+        className="relative h-1.5 w-full overflow-hidden rounded-full bg-surface-inset"
+        role="progressbar"
+        aria-valuenow={curPct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`${name}: generated ${generated}, curated ${curated} of ${requested}`}
+      >
+        {/* Faint fill: rows generated. Solid fill on top: rows curated. */}
+        <div
+          className="absolute inset-y-0 left-0 rounded-full bg-accent-muted transition-[width] duration-300"
+          style={{ width: `${genPct}%` }}
+        />
+        <div
+          className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-300"
+          style={{ width: `${curPct}%` }}
+        />
+      </div>
+    </li>
+  );
+}
+
+function ActivityFeed({ rejections, open, onToggle }) {
+  return (
+    <div className="rounded-lg border border-line bg-surface">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between px-4 py-2.5 text-body text-ink-secondary hover:text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-line-focus"
+      >
+        <span className="flex items-center gap-2">
+          <span aria-hidden="true" className="font-mono text-caption">
+            {open ? "-" : "+"}
+          </span>
+          Rejected rows
+        </span>
+        <span className="font-mono text-caption text-ink-tertiary">
+          {rejections.length}
+          {rejections.length === MAX_REJECTIONS ? " (latest)" : ""}
+        </span>
+      </button>
+      {open && (
+        <div className="border-t border-line px-4 py-3">
+          {rejections.length === 0 ? (
+            <p className="text-caption text-ink-tertiary">
+              No rows rejected yet. Rejections appear here as curation runs.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {rejections.map((r, i) => (
+                <li
+                  key={`${r.rowId}-${i}`}
+                  className="border-l-[3px] border-error bg-error-muted px-2.5 py-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-caption">
+                    <span className="text-ink-primary">{r.entity}</span>
+                    {r.field && <span className="text-ink-secondary">.{r.field}</span>}
+                    <span className="rounded bg-surface-raised px-1.5 py-0.5 text-ink-secondary">
+                      {r.check}
+                    </span>
+                  </div>
+                  {r.reason && <p className="mt-1 text-caption text-ink-secondary">{r.reason}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TerminalSummary({ status, summary, error, entityOrder }) {
+  const cancelled = status === "cancelled";
+
+  if (status === "failed") {
+    return (
+      <div className="rounded-lg border border-line bg-surface p-4">
+        <h3 className="text-heading font-semibold text-error">Run failed</h3>
+        <p className="mt-1 text-body text-ink-secondary">
+          {error || "The run failed before producing a summary."}
+        </p>
+        {summary && <SummaryBody summary={summary} entityOrder={entityOrder} cancelled={false} />}
+      </div>
+    );
+  }
+
+  if (!summary) {
+    return (
+      <div className="rounded-lg border border-line bg-surface p-4">
+        <p className="text-body text-ink-secondary">
+          {cancelled
+            ? "Run cancelled before any rows were generated."
+            : "Run finished without a summary."}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-lg border border-line bg-surface p-4">
+      <h3 className="text-heading font-semibold text-ink-primary">
+        {cancelled ? "Cancelled — partial results" : "Run complete"}
+      </h3>
+      {cancelled && (
+        <p className="mt-1 text-caption text-warning">
+          These are partial counts from a cancelled run, not a generation shortfall.
+        </p>
+      )}
+      <SummaryBody summary={summary} entityOrder={entityOrder} cancelled={cancelled} />
+    </div>
+  );
+}
+
+function SummaryBody({ summary, entityOrder, cancelled }) {
+  const requested = summary.rows_requested ?? {};
+  const delivered = summary.rows_delivered ?? {};
+  const names =
+    entityOrder && entityOrder.length > 0
+      ? entityOrder
+      : Array.from(new Set([...Object.keys(requested), ...Object.keys(delivered)]));
+  const discards = summary.discards_by_check ?? {};
+  const discardEntries = Object.entries(discards).filter(([, n]) => n > 0);
+  const diversity = summary.diversity ?? [];
+  const lowDiversity = diversity.filter((d) => d.low_diversity);
+  const firstAttemptRate = summary.consistency_first_attempt_failure_rate;
+
+  return (
+    <div className="mt-3 flex flex-col gap-4">
+      <div>
+        <h4 className="mb-1.5 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
+          Delivered / requested
+        </h4>
+        <ul className="flex flex-col gap-1">
+          {names.map((name) => {
+            const req = requested[name] ?? 0;
+            const del = delivered[name] ?? 0;
+            const short = del < req;
+            return (
+              <li key={name} className="flex items-center justify-between gap-3 text-body">
+                <span className="truncate font-mono text-code text-ink-primary">{name}</span>
+                <span className="flex items-center gap-2 font-mono tabular-nums">
+                  <span className={short ? "text-warning" : "text-ink-secondary"}>
+                    {del}/{req}
+                  </span>
+                  {short && !cancelled && (
+                    <span className="text-caption text-warning">short</span>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        {summary.failure_count > 0 && (
+          <p className="mt-1.5 text-caption text-warning">
+            {summary.failure_count} row{summary.failure_count === 1 ? "" : "s"} exhausted retries
+            and were dropped.
+          </p>
+        )}
+      </div>
+
+      <div>
+        <h4 className="mb-1.5 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
+          Discards by check
+        </h4>
+        {discardEntries.length === 0 ? (
+          <p className="text-caption text-ink-tertiary">
+            No rows discarded ({summary.discard_count ?? 0} total).
+          </p>
+        ) : (
+          <ul className="flex flex-wrap gap-2">
+            {discardEntries.map(([check, n]) => (
+              <li
+                key={check}
+                className="rounded border border-line bg-surface-inset px-2 py-1 font-mono text-caption text-ink-secondary"
+              >
+                {check}: <span className="text-ink-primary">{n}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {diversity.length > 0 && (
+        <div>
+          <h4 className="mb-1.5 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
+            Diversity (mean similarity)
+          </h4>
+          <ul className="flex flex-col gap-1">
+            {diversity.map((d, i) => (
+              <li
+                key={`${d.entity}.${d.field}-${i}`}
+                className="flex items-center justify-between gap-3 text-body"
+              >
+                <span className="truncate font-mono text-code text-ink-primary">
+                  {d.entity}.{d.field}
+                </span>
+                <span className="flex items-center gap-2 font-mono tabular-nums text-ink-secondary">
+                  {formatSimilarity(d.mean_similarity)}
+                  {d.low_diversity && (
+                    <span className="text-caption text-warning">low diversity</span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {lowDiversity.length > 0 && (
+            <p className="mt-1.5 text-caption text-warning">
+              {lowDiversity.length} field{lowDiversity.length === 1 ? "" : "s"} flagged low
+              diversity — consider a higher-variance prompt or more rows.
+            </p>
+          )}
+        </div>
+      )}
+
+      {firstAttemptRate != null && (
+        <p className="text-caption text-ink-secondary">
+          Consistency first-attempt failure rate:{" "}
+          <span className="font-mono text-ink-primary">
+            {(firstAttemptRate * 100).toFixed(1)}%
+          </span>
+        </p>
+      )}
+
+      {summary.output_dir && (
+        <p className="text-caption text-ink-tertiary">
+          Output: <span className="font-mono text-ink-secondary">{summary.output_dir}</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function formatSimilarity(value) {
+  return typeof value === "number" ? value.toFixed(3) : "—";
+}
+
+function emptyEntity() {
+  return { generated: 0, curated: 0, rows_requested: 0, accepted: 0, discarded: 0 };
+}
+
+function initialProgress(entityOrder) {
+  return Object.fromEntries(entityOrder.map((name) => [name, emptyEntity()]));
+}

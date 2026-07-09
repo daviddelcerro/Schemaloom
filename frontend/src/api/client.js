@@ -1,0 +1,159 @@
+// Typed (via JSDoc) fetch client — the single place the UI talks to the FastAPI backend.
+// Components never call `fetch` directly; they import these functions so the API contract
+// lives in one file. Only `validateSchema` is fully wired today; the run-lifecycle
+// functions are intentionally minimal stubs so the next task can flesh them out without
+// re-deriving the base URL, error handling, or the SSE wiring.
+
+// Base URL is configurable for deploys; defaults to the local backend during dev.
+const BASE_URL = import.meta.env?.VITE_API_URL ?? "http://localhost:8000";
+
+/**
+ * @typedef {Object} FieldInfo
+ * @property {string} generation_type  One of "faker" | "rule" | "llm".
+ *
+ * @typedef {Object} EntityInfo
+ * @property {number} count                    Schema's own row count (form pre-fill).
+ * @property {string[]} field_order            Field names in generation order.
+ * @property {Object.<string, FieldInfo>} fields
+ * @property {Object.<string, {entity: string}>} relations
+ *
+ * @typedef {Object} ValidationReport
+ * @property {string} name
+ * @property {number} entity_count
+ * @property {number} field_count
+ * @property {string[]} entity_order
+ * @property {Object.<string, EntityInfo>} entities
+ *
+ * @typedef {Object} SchemaError
+ * @property {?string} entity
+ * @property {?string} field
+ * @property {?string} key
+ * @property {string} message
+ *
+ * @typedef {{ok: true, report: ValidationReport} | {ok: false, errors: SchemaError[]}} ValidationResult
+ */
+
+/**
+ * Validate a schema without starting a run (POST /validate).
+ *
+ * On success resolves to the structural report; on a validation failure resolves to the
+ * list of structured per-problem errors (never throws for a 422). Network/other failures
+ * reject.
+ *
+ * @param {string} content  Raw YAML or JSON schema text.
+ * @returns {Promise<ValidationResult>}
+ */
+export async function validateSchema(content) {
+  const response = await fetch(`${BASE_URL}/validate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ schema: content }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) {
+    return { ok: true, report: data };
+  }
+
+  // 422 carries structured errors under detail.errors; other failures carry a string.
+  const detail = data?.detail;
+  if (detail && typeof detail === "object" && Array.isArray(detail.errors)) {
+    return { ok: false, errors: detail.errors };
+  }
+  const message = typeof detail === "string" ? detail : "Schema validation failed.";
+  return { ok: false, errors: [{ entity: null, field: null, key: null, message }] };
+}
+
+/**
+ * Start a run (POST /runs). Minimal stub — see the run-configuration task.
+ * @param {Object} config  Body matching the backend CreateRunRequest shape.
+ * @returns {Promise<Object>} The created run's initial state.
+ */
+export async function createRun(config) {
+  const response = await fetch(`${BASE_URL}/runs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(config),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to start run (${response.status})`);
+  }
+  return response.json();
+}
+
+/**
+ * Fetch a run's current state (GET /runs/{id}). Minimal stub.
+ * @param {string} id
+ * @returns {Promise<Object>}
+ */
+export async function getRun(id) {
+  const response = await fetch(`${BASE_URL}/runs/${id}`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch run ${id} (${response.status})`);
+  }
+  return response.json();
+}
+
+/**
+ * Cancel a run (POST /runs/{id}/cancel).
+ *
+ * Resolves to the updated run on success. A 409 (run no longer cancellable) is surfaced as
+ * a resolved `{ conflict: true, run }` rather than a throw, so the UI can reconcile its
+ * optimistic "cancelling" state without treating an expected race as an error. Other
+ * non-2xx responses reject.
+ *
+ * @param {string} id
+ * @returns {Promise<{conflict?: boolean, run: Object}>}
+ */
+export async function cancelRun(id) {
+  const response = await fetch(`${BASE_URL}/runs/${id}/cancel`, { method: "POST" });
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) {
+    return { run: data };
+  }
+  if (response.status === 409) {
+    return { conflict: true, run: data };
+  }
+  throw new Error(`Failed to cancel run ${id} (${response.status})`);
+}
+
+/**
+ * Subscribe to a run's SSE progress stream (GET /runs/{id}/events).
+ *
+ * Invokes `onEvent` per parsed event; the backend ends the stream with a terminal
+ * `run_completed` event, so this closes the connection then to avoid EventSource's
+ * automatic reconnect. `onError` (optional) is called if the connection drops before the
+ * terminal event; the caller should reconcile via `getRun` in that case.
+ *
+ * @param {string} id
+ * @param {(event: Object) => void} onEvent
+ * @param {(error: Event) => void} [onError]
+ * @returns {() => void} Unsubscribe function that closes the stream.
+ */
+export function subscribeToRunEvents(id, onEvent, onError) {
+  const source = new EventSource(`${BASE_URL}/runs/${id}/events`);
+  let done = false;
+  source.onmessage = (message) => {
+    let event;
+    try {
+      event = JSON.parse(message.data);
+    } catch {
+      return; // ignore a malformed frame rather than tearing down the stream
+    }
+    onEvent(event);
+    if (event.event_type === "run_completed") {
+      done = true;
+      source.close();
+    }
+  };
+  source.onerror = (error) => {
+    // EventSource fires `error` on normal close too; only report an unexpected drop.
+    if (!done && source.readyState === EventSource.CLOSED) {
+      onError?.(error);
+    }
+  };
+  return () => {
+    done = true;
+    source.close();
+  };
+}

@@ -11,7 +11,7 @@ clean, diverse, curated dataset.
 - **Curation**: semantic de-duplication, schema-compliance validation,
   context-consistency checks, and diversity metrics — rejected rows are
   regenerated, never silently dropped.
-- **Interfaces**: CLI, Python library, REST API.
+- **Interfaces**: web UI, CLI, Python library, REST API.
 - **Export**: CSV, JSONL, Parquet, Hugging Face Datasets, SQLite/Postgres.
 
 
@@ -78,6 +78,41 @@ sdg generate examples/schemas/emails.yaml --provider openai --model gpt-4o-mini
 
 Running locally from a source checkout (before installing the package), use
 `python -m sdg` in place of `sdg`, e.g. `python -m sdg validate examples/schemas/emails.yaml`.
+
+## REST API
+
+The same pipeline is exposed as an async, stateful HTTP service. Start it with:
+
+```bash
+uvicorn sdg.interfaces.api:app --reload
+```
+
+Endpoints:
+
+- `POST /validate` — validate an inline schema; returns counts, generation order, and structured errors.
+- `POST /runs` — start a run (inline schema + config); returns the run id.
+- `GET /runs` — list runs.
+- `GET /runs/{id}` — current run state and summary.
+- `GET /runs/{id}/events` — Server-Sent Events stream of progress (batch/row/status).
+- `POST /runs/{id}/cancel` — gracefully cancel a run, keeping partial results.
+
+Provider API keys are read from server-side environment variables only — the request
+body never accepts a key.
+
+## Web UI
+
+The primary interface. From a source checkout, run the backend (above) and the Vite
+dev server:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+The UI (default <http://localhost:5173>) lets you edit a schema with live validation and
+a dependency-graph visualization; run configuration and live progress build on the API
+above.
 
 ## Schema reference
 
