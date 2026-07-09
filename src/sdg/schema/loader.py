@@ -9,7 +9,7 @@ that is invalid and explain why.
 
 import json
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, Optional, Union
 
 import yaml
 from pydantic import ValidationError
@@ -24,12 +24,31 @@ _VALUE_ERROR_PREFIX = "Value error, "
 class SchemaValidationError(Exception):
     """Raised when a schema is structurally or semantically invalid.
 
+    Carries both the flat, human-readable strings the CLI prints and a structured
+    form the API returns, so machine consumers (the web UI) can render errors keyed
+    to the exact entity/field without re-parsing a formatted blob.
+
     Attributes:
-        messages: One human-readable message per detected problem.
+        messages: One human-readable message per detected problem (the CLI surface).
+        errors: One structured record per problem. Each is a mapping with keys
+            ``entity``, ``field``, ``key`` (any of which may be ``None`` when a
+            problem is not tied to a specific location) and ``message`` (the reason,
+            without the location prefix the flat ``messages`` embed).
     """
 
-    def __init__(self, messages: list[str]) -> None:
+    def __init__(self, messages: list[str], errors: Optional[list[dict[str, Any]]] = None) -> None:
         self.messages = messages
+        # When a caller supplies only flat messages (e.g. a YAML/JSON parse error, an
+        # unsupported extension), synthesise location-free structured records so the
+        # ``errors`` attribute is always populated and shaped identically.
+        self.errors = (
+            errors
+            if errors is not None
+            else [
+                {"entity": None, "field": None, "key": None, "message": message}
+                for message in messages
+            ]
+        )
         super().__init__("\n".join(messages))
 
 
@@ -94,20 +113,46 @@ def load_schema_from_dict(data: Any) -> Schema:
     try:
         return Schema.model_validate(data)
     except ValidationError as exc:
-        raise SchemaValidationError(_format_validation_error(exc)) from exc
+        messages, errors = _translate_validation_error(exc)
+        raise SchemaValidationError(messages, errors=errors) from exc
 
 
-def _format_validation_error(exc: ValidationError) -> list[str]:
-    """Translate a pydantic ``ValidationError`` into readable, named messages."""
+def _translate_validation_error(
+    exc: ValidationError,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Translate a pydantic ``ValidationError`` into readable strings and records.
+
+    Both surfaces are built from the same walk so the flat CLI messages and the
+    structured API records never drift. The flat message embeds the location as a
+    ``entity 'x', field 'y': <reason>`` prefix; the structured record keeps the
+    location in dedicated ``entity``/``field``/``key`` keys and the reason in
+    ``message``.
+
+    Args:
+        exc: The raw pydantic validation error.
+
+    Returns:
+        A ``(messages, errors)`` pair: one human-readable string and one structured
+        mapping per detected problem, in the same order.
+    """
     messages: list[str] = []
+    errors: list[dict[str, Any]] = []
     for error in exc.errors():
         loc = error["loc"]
         raw_msg = error["msg"]
         if raw_msg.startswith(_VALUE_ERROR_PREFIX):
             raw_msg = raw_msg[len(_VALUE_ERROR_PREFIX) :]
+        hint = _format_input_hint(error.get("input"))
 
         if not _has_named_location(loc):
-            messages.extend(line for line in raw_msg.splitlines() if line.strip())
+            # Model-level errors (cycles, cross-reference problems) arrive as one
+            # ValueError whose message is already several newline-joined lines, each
+            # of which is a self-contained, location-free problem statement.
+            for line in raw_msg.splitlines():
+                if not line.strip():
+                    continue
+                messages.append(line)
+                errors.append({"entity": None, "field": None, "key": None, "message": line})
             continue
 
         entity, field, relation, key = _describe_location(loc)
@@ -122,11 +167,25 @@ def _format_validation_error(exc: ValidationError) -> list[str]:
             prefix_parts.append(f"key {key!r}")
         prefix = ", ".join(prefix_parts) if prefix_parts else "schema"
 
-        message = f"{prefix.capitalize()}: {raw_msg}"
-        message += _format_input_hint(error.get("input"))
-        messages.append(message)
+        reason = f"{raw_msg}{hint}"
+        messages.append(f"{prefix.capitalize()}: {reason}")
+        errors.append(
+            {
+                "entity": entity,
+                # A relation-scoped problem has no field; expose the relation name
+                # under ``field`` would be misleading, so keep it in ``key``.
+                "field": field,
+                "key": key if key is not None else relation,
+                "message": reason,
+            }
+        )
 
-    return messages or ["schema validation failed"]
+    if not messages:
+        messages.append("schema validation failed")
+        errors.append(
+            {"entity": None, "field": None, "key": None, "message": "schema validation failed"}
+        )
+    return messages, errors
 
 
 def _has_named_location(loc: tuple[Any, ...]) -> bool:

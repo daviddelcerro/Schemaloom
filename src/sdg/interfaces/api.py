@@ -32,16 +32,29 @@ from typing import Any, Optional, Union
 
 import yaml
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..runs import RunConfig, RunManager, run_to_dict
-from ..schema.loader import SchemaValidationError, load_schema_from_dict
+from ..schema.loader import Schema, SchemaValidationError, load_schema_from_dict
 from .cli import OutputFormat, Provider
 
 app = FastAPI(
     title="Synthetic Data Generator",
     summary="Start, observe, and cancel synthetic-dataset generation runs.",
+)
+
+# Dev-only CORS: the Vite dev server (default http://localhost:5173) is a distinct origin
+# from this API, so the browser needs an explicit allowance to call it. This is scoped to
+# local development; the production origin policy is a future decision (the frontend is
+# served from a fixed origin, or reverse-proxied, at deploy time) — see docs/decisions.md.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # Runs live in memory for the lifetime of this process (see sdg.runs for the persistence
@@ -79,6 +92,105 @@ class CreateRunRequest(BaseModel):
     model: str = "llama3"
     output_format: OutputFormat = OutputFormat.JSONL
     batch_size: int = Field(default=50, gt=0)
+
+
+class ValidateSchemaRequest(BaseModel):
+    """Body for ``POST /validate``.
+
+    Reuses the exact inline-schema shape of :class:`CreateRunRequest`: the JSON key
+    ``schema`` carries either a parsed mapping or a raw YAML/JSON string. Validation
+    never runs a job, so none of the run-configuration fields appear here.
+
+    Attributes:
+        inline_schema: Inline schema content, as a parsed mapping or a raw YAML/JSON
+            string. Exposed as the JSON key ``schema``.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    inline_schema: Union[dict[str, Any], str, None] = Field(default=None, alias="schema")
+
+
+def _parse_inline_schema(inline_schema: Union[dict[str, Any], str, None]) -> Any:
+    """Return a parsed schema mapping from inline content, failing with ``422``.
+
+    Args:
+        inline_schema: A parsed mapping, a raw YAML/JSON string, or ``None``.
+
+    Returns:
+        The parsed mapping (or whatever the YAML parser yielded, for downstream
+        validation to reject with a precise message).
+
+    Raises:
+        HTTPException: ``422`` if no schema is given or a string cannot be parsed.
+    """
+    if inline_schema is None:
+        raise HTTPException(status_code=422, detail="a schema is required: pass 'schema'")
+    if isinstance(inline_schema, str):
+        try:
+            return yaml.safe_load(inline_schema)  # a JSON string is valid YAML too
+        except yaml.YAMLError as exc:
+            raise HTTPException(status_code=422, detail=f"invalid schema: {exc}") from exc
+    return inline_schema
+
+
+def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
+    """Build the success payload for ``POST /validate`` from a validated schema.
+
+    Mirrors the information ``sdg validate`` prints (entity/field counts, entity and
+    per-entity field generation order) and adds, per field, its ``generation_type`` and,
+    per entity, its relations — the two extras the dependency-graph view needs to colour
+    field nodes and draw entity-to-entity arrows.
+
+    Args:
+        schema: A schema that has already passed validation.
+
+    Returns:
+        A JSON-serialisable report of the schema's structure and generation order.
+    """
+    entity_order = schema.entity_order()
+    field_count = sum(len(entity.fields) for entity in schema.entities.values())
+
+    entities: dict[str, Any] = {}
+    for name in entity_order:
+        entity = schema.entities[name]
+        entities[name] = {
+            # The schema's own row count is surfaced so the run-configuration form can
+            # pre-fill each entity's row input without re-parsing the schema itself.
+            "count": entity.count,
+            "field_order": schema.field_order(name),
+            "fields": {
+                fname: {"generation_type": field.generation_type}
+                for fname, field in entity.fields.items()
+            },
+            "relations": {rname: {"entity": rel.entity} for rname, rel in entity.relations.items()},
+        }
+
+    return {
+        "name": schema.name,
+        "entity_count": len(schema.entities),
+        "field_count": field_count,
+        "entity_order": entity_order,
+        "entities": entities,
+    }
+
+
+@app.post("/validate")
+async def validate_schema(request: ValidateSchemaRequest) -> dict[str, Any]:
+    """Validate an inline schema without starting a run.
+
+    Calls the schema loader only (no :class:`~sdg.runs.RunManager`, no generation). On
+    success returns ``200`` with the same structural summary ``sdg validate`` reports,
+    enriched with per-field ``generation_type`` and per-entity relations for the UI's
+    dependency graph. On failure returns ``422`` with structured, per-problem errors
+    (``entity``/``field``/``key``/``message``) rather than a single formatted string.
+    """
+    data = _parse_inline_schema(request.inline_schema)
+    try:
+        schema = load_schema_from_dict(data)
+    except SchemaValidationError as exc:
+        raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
+    return _schema_to_validation_report(schema)
 
 
 def _resolve_schema_path(request: CreateRunRequest) -> str:
@@ -124,13 +236,14 @@ def _resolve_schema_path(request: CreateRunRequest) -> str:
     try:
         load_schema_from_dict(data)  # validate before starting a run
     except SchemaValidationError as exc:
-        raise HTTPException(
-            status_code=422, detail={"schema_errors": exc.messages}
-        ) from exc
+        raise HTTPException(status_code=422, detail={"schema_errors": exc.messages}) from exc
 
-    fd, path = tempfile.mkstemp(suffix=".json", prefix="sdg-schema-")
+    # Dump as YAML, not JSON: yaml.safe_load turns unquoted dates into date objects,
+    # which json can't serialise. YAML round-trips them and matches how a real schema
+    # file is loaded downstream.
+    fd, path = tempfile.mkstemp(suffix=".yaml", prefix="sdg-schema-")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(data, handle)
+        yaml.safe_dump(data, handle)
     return path
 
 
