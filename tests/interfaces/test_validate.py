@@ -120,7 +120,7 @@ def test_validate_invalid_schema_returns_422_with_structured_errors() -> None:
     problem = next(e for e in errors if e["field"] == "age")
     assert problem["entity"] == "person"
     assert "std" in problem["message"].lower()
-    assert set(problem.keys()) == {"entity", "field", "key", "message"}
+    assert set(problem.keys()) == {"entity", "field", "key", "message", "type", "input", "ctx"}
 
 
 def test_validate_missing_schema_returns_422() -> None:
