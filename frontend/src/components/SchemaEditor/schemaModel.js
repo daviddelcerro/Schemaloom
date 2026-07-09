@@ -176,6 +176,70 @@ export function addEntity(text, entityName) {
   );
 }
 
+/**
+ * Rename an entity, keeping its definition (fields/relations/comments) in place and cascading
+ * the new name to every relation that targeted the old one, so references don't break.
+ *
+ * A no-op (returns the text unchanged) when the new name is empty, equal to the old name, or
+ * already taken by another entity — the caller can detect this by identity to reset its input.
+ */
+export function renameEntity(text, oldName, newName) {
+  const next = String(newName ?? "").trim();
+  if (!next || next === oldName) return text;
+  return withDoc(text, (doc) => {
+    const entities = doc.getIn(["entities"], true);
+    if (!entities || !entities.items) return;
+    if (entities.items.some((pair) => keyText(pair) === next)) return; // don't clobber
+    const target = entities.items.find((pair) => keyText(pair) === oldName);
+    if (!target) return;
+    // Rename the key node in place so the value (and its comments/position) survive.
+    if (target.key && typeof target.key === "object" && "value" in target.key) {
+      target.key.value = next;
+    } else {
+      target.key = doc.createNode(next);
+    }
+    // Cascade: any relation pointing at the old entity name now points at the new one.
+    for (const entPair of entities.items) {
+      const relations = entPair.value?.get?.("relations", true);
+      if (!relations || !relations.items) continue;
+      for (const relPair of relations.items) {
+        const relMap = relPair.value;
+        if (relMap?.get && relMap.get("entity") === oldName) relMap.set("entity", next);
+      }
+    }
+  });
+}
+
+function keyText(pair) {
+  const k = pair?.key;
+  return k && typeof k === "object" && "value" in k ? k.value : k;
+}
+
+/**
+ * Rename a field within an entity, keeping its body (params/comments) in place.
+ *
+ * A no-op (returns the text unchanged) when the new name is empty, unchanged, or already used
+ * by a sibling field. Field references inside `context`/`from` arrays are NOT cascaded — a
+ * rename of a referenced field leaves a stale reference that validation flags.
+ * ponytail: no reference cascade; add it if renaming referenced fields becomes common.
+ */
+export function renameField(text, entity, oldName, newName) {
+  const next = String(newName ?? "").trim();
+  if (!next || next === oldName) return text;
+  return withDoc(text, (doc) => {
+    const fields = doc.getIn(["entities", entity, "fields"], true);
+    if (!fields || !fields.items) return;
+    if (fields.items.some((pair) => keyText(pair) === next)) return; // don't clobber a sibling
+    const target = fields.items.find((pair) => keyText(pair) === oldName);
+    if (!target) return;
+    if (target.key && typeof target.key === "object" && "value" in target.key) {
+      target.key.value = next;
+    } else {
+      target.key = doc.createNode(next);
+    }
+  });
+}
+
 /** Add a relation from an entity to a target entity. */
 export function addRelation(text, entity, relationName, targetEntity) {
   return withDoc(text, (doc) =>

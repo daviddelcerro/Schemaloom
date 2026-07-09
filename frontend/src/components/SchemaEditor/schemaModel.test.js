@@ -10,6 +10,8 @@ import {
   addField,
   removeField,
   addEntity,
+  renameEntity,
+  renameField,
   coerceInput,
   valueToText,
   fieldBadge,
@@ -168,5 +170,74 @@ describe("coercion, badge, and preview helpers", () => {
   it("builds an honest client-side preview line", () => {
     const age = readModel(SCHEMA).entities[0].fields[1];
     expect(fieldPreview(age)).toContain("normal(mean 40, std 12)");
+  });
+});
+
+describe("renameEntity", () => {
+  const RELATED = `name: demo
+entities:
+  person:
+    count: 3
+    fields:
+      full_name:
+        generation_type: faker
+        provider: name
+  message:
+    count: 5
+    relations:
+      sender:
+        entity: person
+    fields:
+      body:
+        generation_type: llm
+        prompt: hi
+`;
+
+  it("renames the entity key and keeps its fields", () => {
+    const out = renameEntity(RELATED, "person", "people");
+    const model = readModel(out);
+    expect(model.entities.map((e) => e.name)).toEqual(["people", "message"]);
+    expect(model.entities[0].fields.map((f) => f.name)).toEqual(["full_name"]);
+  });
+
+  it("cascades the new name to relations that targeted the old one", () => {
+    const out = renameEntity(RELATED, "person", "people");
+    const message = readModel(out).entities.find((e) => e.name === "message");
+    expect(message.relations[0].entity).toBe("people");
+  });
+
+  it("is a no-op (unchanged text) for empty, unchanged, or duplicate names", () => {
+    expect(renameEntity(RELATED, "person", "")).toBe(RELATED);
+    expect(renameEntity(RELATED, "person", "person")).toBe(RELATED);
+    expect(renameEntity(RELATED, "person", "message")).toBe(RELATED); // would clobber
+  });
+
+  it("preserves a comment on an untouched entity", () => {
+    const withComment = `name: demo
+entities:
+  person: # the people
+    count: 1
+    fields:
+      full_name:
+        generation_type: faker
+        provider: name
+`;
+    expect(renameEntity(withComment, "person", "people")).toContain("# the people");
+  });
+});
+
+describe("renameField", () => {
+  it("renames a field key and keeps its params", () => {
+    const out = renameField(SCHEMA, "person", "age", "years");
+    const person = readModel(out).entities[0];
+    expect(person.fields.map((f) => f.name)).toEqual(["full_name", "years"]);
+    const years = person.fields[1];
+    expect(years.params.mean).toBe(40);
+  });
+
+  it("is a no-op for empty, unchanged, or duplicate names", () => {
+    expect(renameField(SCHEMA, "person", "age", "")).toBe(SCHEMA);
+    expect(renameField(SCHEMA, "person", "age", "age")).toBe(SCHEMA);
+    expect(renameField(SCHEMA, "person", "age", "full_name")).toBe(SCHEMA); // would clobber
   });
 });

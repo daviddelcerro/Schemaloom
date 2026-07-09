@@ -15,6 +15,8 @@ import {
   removeField,
   addEntity,
   addRelation,
+  renameEntity,
+  renameField,
 } from "./schemaModel.js";
 
 // The Visual view is a structured, catalog-driven form over the SAME document as the YAML
@@ -22,6 +24,27 @@ import {
 // `onChange(newYamlText)` for every edit, so the YAML text stays the single source of truth.
 
 const GENERATION_TYPES = ["faker", "rule", "llm"];
+
+// Shared control style for the form inputs/selects — matches RunConfigForm's inputs so the
+// two forms look like one system. (The previous `bg-inset` was not a real token, so native
+// controls fell back to the browser's default light background on the dark card.)
+const CONTROL_CLASS =
+  "rounded-md border border-line bg-surface-inset px-2.5 py-1.5 font-mono text-code " +
+  "text-ink-primary focus:outline focus:outline-2 focus:outline-offset-0 focus:outline-line-focus";
+
+// Inline-editable name (entity / field): reads as a title, reveals a border on hover and a
+// focus ring when editing, so renaming is discoverable without a separate "edit" affordance.
+const NAME_INPUT_CLASS =
+  "rounded border border-transparent bg-transparent px-1.5 py-0.5 font-mono text-code text-ink-primary " +
+  "hover:border-line focus:bg-surface-inset focus:outline focus:outline-2 focus:outline-offset-0 focus:outline-line-focus";
+
+// Commit an inline rename, restoring the shown name when the edit was a no-op (empty /
+// unchanged / duplicate — the mutation returns the text unchanged by identity).
+function commitRename(event, current, apply, onChange, fallback) {
+  const next = apply(event.target.value.trim());
+  if (next === current) event.target.value = fallback;
+  else onChange(next);
+}
 
 /**
  * Structured schema editor.
@@ -43,7 +66,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onStart
     return (
       <div
         data-testid="visual-editor"
-        className="dot-grid rounded-lg border border-line bg-inset px-4 py-6"
+        className="dot-grid rounded-lg border border-line bg-surface-inset px-4 py-6"
       >
         <p className="text-body font-medium text-warning">YAML has errors — fix them to edit visually.</p>
         <p className="mt-1 text-caption text-ink-secondary">
@@ -58,7 +81,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onStart
     return (
       <div
         data-testid="visual-editor"
-        className="dot-grid rounded-lg border border-line bg-inset px-4 py-6"
+        className="dot-grid rounded-lg border border-line bg-surface-inset px-4 py-6"
       >
         <p className="text-body text-ink-secondary">
           No entities yet — start from a template or add one.
@@ -78,7 +101,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onStart
   return (
     <div
       data-testid="visual-editor"
-      className="dot-grid flex flex-col gap-3 rounded-lg border border-line bg-inset p-3"
+      className="dot-grid flex flex-col gap-3 rounded-lg border border-line bg-surface-inset p-3"
     >
       <div className="flex items-center justify-between">
         <Legend />
@@ -140,7 +163,25 @@ function EntityCard({ entity, entityNames, content, catalog, selected, onSelect,
     <section className="rounded-lg border border-line bg-surface-raised p-3">
       <header className="flex items-center justify-between">
         <div className="flex items-baseline gap-2">
-          <span className="font-mono text-code font-medium text-ink-primary">{entity.name}</span>
+          <input
+            type="text"
+            defaultValue={entity.name}
+            key={`name-${entity.name}`}
+            aria-label={`${entity.name} name`}
+            onBlur={(event) =>
+              commitRename(
+                event,
+                content,
+                (value) => renameEntity(content, entity.name, value),
+                onChange,
+                entity.name,
+              )
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            className={`w-44 font-medium ${NAME_INPUT_CLASS}`}
+          />
           <label className="flex items-center gap-1 text-caption text-ink-tertiary">
             count:
             <input
@@ -150,7 +191,7 @@ function EntityCard({ entity, entityNames, content, catalog, selected, onSelect,
               onBlur={(event) =>
                 onChange(setEntityCount(content, entity.name, coerceInput("integer", event.target.value)))
               }
-              className="w-16 rounded border border-line bg-inset px-1 py-0.5 font-mono text-caption text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-line-focus"
+              className={`w-20 ${CONTROL_CLASS}`}
               aria-label={`${entity.name} count`}
             />
           </label>
@@ -215,20 +256,41 @@ function FieldRow({ entity, field, entityNames, content, catalog, open, onToggle
     <div
       className={`rounded-md border ${open ? "border-accent" : "border-line"} bg-surface`}
     >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
-      >
-        <span className="font-mono text-code text-ink-primary">{field.name}</span>
-        <span
-          className="rounded px-1.5 py-0.5 font-mono text-caption"
-          style={{ color: style.stroke, backgroundColor: `${style.stroke}1a` }}
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+        <input
+          type="text"
+          defaultValue={field.name}
+          key={`fname-${field.name}`}
+          aria-label={`${field.name} name`}
+          onBlur={(event) =>
+            commitRename(
+              event,
+              content,
+              (value) => renameField(content, entity.name, field.name, value),
+              onChange,
+              field.name,
+            )
+          }
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+          className={`min-w-0 flex-1 ${NAME_INPUT_CLASS}`}
+        />
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          aria-label={`${field.name} details`}
+          className="shrink-0 rounded font-mono text-caption focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
         >
-          {badge.type} · {badge.detail}
-        </span>
-      </button>
+          <span
+            className="rounded px-1.5 py-0.5"
+            style={{ color: style.stroke, backgroundColor: `${style.stroke}1a` }}
+          >
+            {badge.type} · {badge.detail}
+          </span>
+        </button>
+      </div>
 
       {open && (
         <FieldControls
@@ -329,7 +391,7 @@ function ParamControl({ catalogField, value, onCommit }) {
         <select
           value={value === true ? "true" : "false"}
           onChange={(event) => onCommit(event.target.value)}
-          className="rounded border border-line bg-inset px-1.5 py-1 font-mono text-caption text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-line-focus"
+          className={`cursor-pointer ${CONTROL_CLASS}`}
         >
           <option value="false">false</option>
           <option value="true">true</option>
@@ -355,7 +417,7 @@ function ParamControl({ catalogField, value, onCommit }) {
           if (event.key === "Enter") event.currentTarget.blur();
         }}
         aria-label={name}
-        className="min-w-[8rem] rounded border border-line bg-inset px-1.5 py-1 font-mono text-caption text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-line-focus"
+        className={`min-w-[8rem] ${CONTROL_CLASS}`}
       />
     </label>
   );
@@ -369,7 +431,7 @@ function SelectControl({ label, value, options, onChange }) {
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-label={label}
-        className="rounded border border-line bg-inset px-1.5 py-1 font-mono text-caption text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-line-focus"
+        className={`cursor-pointer ${CONTROL_CLASS}`}
       >
         {value === "" && <option value="">—</option>}
         {options.map((option) => (

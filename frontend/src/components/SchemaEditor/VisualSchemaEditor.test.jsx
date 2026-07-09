@@ -48,8 +48,8 @@ describe("VisualSchemaEditor", () => {
   it("renders entity cards and scannable field badges from the YAML (YAML -> Visual)", () => {
     render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={vi.fn()} onStartTemplate={vi.fn()} />);
 
-    const card = screen.getByText("person").closest("section");
-    expect(within(card).getByText("full_name")).toBeInTheDocument();
+    const card = screen.getByDisplayValue("person").closest("section");
+    expect(within(card).getByDisplayValue("full_name")).toBeInTheDocument();
     // Badge summarises the generation strategy without expanding.
     expect(within(card).getByText(/faker · name/)).toBeInTheDocument();
     expect(within(card).getByText(/rule · normal\(40, 12\)/)).toBeInTheDocument();
@@ -80,6 +80,21 @@ describe("VisualSchemaEditor", () => {
     const next = onChange.mock.calls[0][0];
     expect(next).toContain("provider:");
     expect(next).not.toContain("mean: 40");
+  });
+
+  it("renames an entity and a field via their inline inputs (Visual -> YAML)", () => {
+    const onChange = vi.fn();
+    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onStartTemplate={vi.fn()} />);
+
+    const entityInput = screen.getByDisplayValue("person");
+    fireEvent.change(entityInput, { target: { value: "people" } });
+    fireEvent.blur(entityInput);
+    expect(onChange.mock.calls.at(-1)[0]).toContain("people:");
+
+    const fieldInput = screen.getByDisplayValue("full_name");
+    fireEvent.change(fieldInput, { target: { value: "name" } });
+    fireEvent.blur(fieldInput);
+    expect(onChange.mock.calls.at(-1)[0]).toContain("name:");
   });
 
   it("shows the plain error state for invalid YAML and keeps YAML as the escape hatch", () => {
