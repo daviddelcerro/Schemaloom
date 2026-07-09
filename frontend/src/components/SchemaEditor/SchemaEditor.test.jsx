@@ -119,8 +119,19 @@ describe("SchemaEditor", () => {
     expect(within(alert).queryByRole("button", { name: /did you mean/i })).toBeNull();
   });
 
-  it("renders the snippet insert buttons above the editor", () => {
+  it("defaults to the Visual view with a mode toggle", () => {
     render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    expect(screen.getByTestId("visual-editor")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /editor mode/i })).toBeInTheDocument();
+  });
+
+  it("switches to the YAML view and shows the snippet insert buttons there", () => {
+    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    // Snippet-insert buttons belong to the YAML view (they insert into CodeMirror).
+    expect(screen.queryByRole("button", { name: "+ Entity" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "YAML" }));
+
     expect(screen.getByRole("button", { name: "+ Entity" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "+ Field" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "+ Relation" })).toBeInTheDocument();

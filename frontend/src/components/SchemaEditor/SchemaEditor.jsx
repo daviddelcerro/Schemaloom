@@ -6,6 +6,8 @@ import { getDslCatalog, validateSchema } from "../../api/client.js";
 import { DEFAULT_SCHEMA, DEFAULT_SCHEMA_NAME } from "../../data/defaultSchema.js";
 import { buildSchemaExtensions, insertSnippet, SNIPPETS } from "./schemaAssist.js";
 import { buildFix, applyFix } from "./quickFix.js";
+import { hasComments } from "./schemaModel.js";
+import VisualSchemaEditor from "./VisualSchemaEditor.jsx";
 
 // The editor uses a manual "Validate" button rather than debounced on-type validation.
 // Deliberate for this first pass: it is simpler, avoids spamming the backend (and, on the
@@ -36,6 +38,13 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
   // copy, never refetching per keystroke. A failed fetch leaves it null and the assisted
   // features degrade gracefully rather than blocking editing.
   const [catalog, setCatalog] = useState(null);
+  // mode: "visual" | "yaml" — two synchronised views of the same `content`. Visual is the
+  // default so users who don't know the DSL can start structurally; YAML is one click away and
+  // stays the escape hatch for anything the form can't express.
+  const [mode, setMode] = useState("visual");
+  // Shown once, the first time a Visual edit re-emits YAML that contained comments — an honest
+  // heads-up that comments on/near a changed node may not survive the round-trip.
+  const [commentNoticeShown, setCommentNoticeShown] = useState(false);
   const viewRef = useRef(null);
 
   useEffect(() => {
@@ -94,6 +103,15 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     insertSnippet(viewRef.current, template);
   }
 
+  // A Visual edit re-emits the whole document. If it had comments and we haven't warned yet,
+  // surface the round-trip caveat once (never mangle a hand-written file silently).
+  function handleVisualChange(nextText) {
+    if (!commentNoticeShown && hasComments(content)) {
+      setCommentNoticeShown(true);
+    }
+    setContent(nextText);
+  }
+
   return (
     <section className="flex flex-col gap-3" aria-label="Schema editor">
       <div className="flex items-center justify-between">
@@ -113,25 +131,49 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Insert snippet">
-        <InsertButton onClick={() => handleInsert(SNIPPETS.entity)}>+ Entity</InsertButton>
-        <InsertButton onClick={() => handleInsert(SNIPPETS.fieldFaker)}>+ Field</InsertButton>
-        <InsertButton onClick={() => handleInsert(SNIPPETS.relation)}>+ Relation</InsertButton>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ModeToggle mode={mode} onChange={setMode} />
+        {mode === "yaml" && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Insert snippet">
+            <InsertButton onClick={() => handleInsert(SNIPPETS.entity)}>+ Entity</InsertButton>
+            <InsertButton onClick={() => handleInsert(SNIPPETS.fieldFaker)}>+ Field</InsertButton>
+            <InsertButton onClick={() => handleInsert(SNIPPETS.relation)}>+ Relation</InsertButton>
+          </div>
+        )}
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-line">
-        <CodeMirror
-          value={content}
-          height="420px"
-          theme="dark"
-          extensions={extensions}
-          onChange={(value) => setContent(value)}
-          onCreateEditor={(view) => {
-            viewRef.current = view;
-          }}
-          data-testid="schema-codemirror"
+      {mode === "visual" && commentNoticeShown && (
+        <p
+          role="status"
+          className="rounded-md border border-warning bg-warning-muted px-3 py-2 text-caption text-ink-secondary"
+        >
+          Editing visually rewrites the YAML — comments may not be fully preserved. Use the YAML
+          view for comment-sensitive edits.
+        </p>
+      )}
+
+      {mode === "visual" ? (
+        <VisualSchemaEditor
+          content={content}
+          catalog={catalog}
+          onChange={handleVisualChange}
+          onStartTemplate={() => setContent(DEFAULT_SCHEMA)}
         />
-      </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-line">
+          <CodeMirror
+            value={content}
+            height="420px"
+            theme="dark"
+            extensions={extensions}
+            onChange={(value) => setContent(value)}
+            onCreateEditor={(view) => {
+              viewRef.current = view;
+            }}
+            data-testid="schema-codemirror"
+          />
+        </div>
+      )}
 
       <ResultPanel
         status={status}
@@ -142,6 +184,40 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         onApplyFix={handleApplyFix}
       />
     </section>
+  );
+}
+
+function ModeToggle({ mode, onChange }) {
+  // Segmented control, same pattern as the export-format control: active segment on --accent.
+  const segments = [
+    ["visual", "Visual"],
+    ["yaml", "YAML"],
+  ];
+  return (
+    <div
+      className="inline-flex overflow-hidden rounded-md border border-line"
+      role="group"
+      aria-label="Editor mode"
+    >
+      {segments.map(([value, label]) => {
+        const active = mode === value;
+        return (
+          <button
+            key={value}
+            type="button"
+            onClick={() => onChange(value)}
+            aria-pressed={active}
+            className={`px-3 py-1 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus ${
+              active
+                ? "bg-accent text-ink-on-accent"
+                : "bg-surface text-ink-secondary hover:text-ink-primary"
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
