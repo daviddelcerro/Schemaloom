@@ -32,20 +32,34 @@ class SchemaValidationError(Exception):
         messages: One human-readable message per detected problem (the CLI surface).
         errors: One structured record per problem. Each is a mapping with keys
             ``entity``, ``field``, ``key`` (any of which may be ``None`` when a
-            problem is not tied to a specific location) and ``message`` (the reason,
-            without the location prefix the flat ``messages`` embed).
+            problem is not tied to a specific location), ``message`` (the reason,
+            without the location prefix the flat ``messages`` embed), and three
+            machine-readable keys sourced straight from pydantic: ``type`` (pydantic's
+            own error-type string, or ``None`` for records not born from a pydantic
+            error), ``input`` (the offending scalar value, or ``None``), and ``ctx``
+            (pydantic's error context, e.g. the allowed-values list of a
+            ``literal_error``, or ``None``). Every record carries the same key set.
     """
 
     def __init__(self, messages: list[str], errors: Optional[list[dict[str, Any]]] = None) -> None:
         self.messages = messages
         # When a caller supplies only flat messages (e.g. a YAML/JSON parse error, an
         # unsupported extension), synthesise location-free structured records so the
-        # ``errors`` attribute is always populated and shaped identically.
+        # ``errors`` attribute is always populated and shaped identically. These do not
+        # originate from a pydantic error, so the machine-readable keys are ``None``.
         self.errors = (
             errors
             if errors is not None
             else [
-                {"entity": None, "field": None, "key": None, "message": message}
+                {
+                    "entity": None,
+                    "field": None,
+                    "key": None,
+                    "message": message,
+                    "type": None,
+                    "input": None,
+                    "ctx": None,
+                }
                 for message in messages
             ]
         )
@@ -152,7 +166,15 @@ def _translate_validation_error(
                 if not line.strip():
                     continue
                 messages.append(line)
-                errors.append({"entity": None, "field": None, "key": None, "message": line})
+                errors.append(
+                    {
+                        "entity": None,
+                        "field": None,
+                        "key": None,
+                        "message": line,
+                        **_machine_fields(error),
+                    }
+                )
             continue
 
         entity, field, relation, key = _describe_location(loc)
@@ -177,13 +199,22 @@ def _translate_validation_error(
                 "field": field,
                 "key": key if key is not None else relation,
                 "message": reason,
+                **_machine_fields(error),
             }
         )
 
     if not messages:
         messages.append("schema validation failed")
         errors.append(
-            {"entity": None, "field": None, "key": None, "message": "schema validation failed"}
+            {
+                "entity": None,
+                "field": None,
+                "key": None,
+                "message": "schema validation failed",
+                "type": None,
+                "input": None,
+                "ctx": None,
+            }
         )
     return messages, errors
 
@@ -227,6 +258,48 @@ def _describe_location(
 
 def _format_input_hint(value: Any) -> str:
     """Return a short ``(got ...)`` hint for scalar offending inputs, else empty."""
-    if isinstance(value, (str, int, float, bool)):
+    if _is_json_scalar(value):
         return f" (got {value!r})"
     return ""
+
+
+def _is_json_scalar(value: Any) -> bool:
+    """Return whether ``value`` is a JSON-serialisable scalar (the input-hint check)."""
+    return isinstance(value, (str, int, float, bool))
+
+
+def _is_json_serialisable(value: Any) -> bool:
+    """Return whether ``value`` round-trips through ``json.dumps`` without raising."""
+    try:
+        json.dumps(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _machine_fields(error: dict[str, Any]) -> dict[str, Any]:
+    """Extract pydantic's machine-readable ``type``/``input``/``ctx`` from a raw error.
+
+    Every value is taken straight from the pydantic error dict, never fabricated:
+
+    - ``type`` is pydantic's own error-type string (e.g. ``"literal_error"``,
+      ``"missing"``, ``"greater_than"``, ``"value_error"``).
+    - ``input`` is the offending value only when it is a JSON-serialisable scalar
+      (the exact same check :func:`_format_input_hint` applies), otherwise ``None``.
+    - ``ctx`` is pydantic's error context when present and JSON-serialisable. For a
+      ``literal_error`` this carries the allowed-values list pydantic itself compared
+      against — the single source downstream quick-fix suggestions must draw from.
+
+    Args:
+        error: One entry of :meth:`pydantic.ValidationError.errors`.
+
+    Returns:
+        A mapping with keys ``type``, ``input``, and ``ctx``.
+    """
+    input_value = error.get("input")
+    ctx = error.get("ctx")
+    return {
+        "type": error["type"],
+        "input": input_value if _is_json_scalar(input_value) else None,
+        "ctx": ctx if ctx is not None and _is_json_serialisable(ctx) else None,
+    }

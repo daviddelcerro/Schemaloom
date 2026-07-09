@@ -61,10 +61,23 @@ class ContextRef(_Base):
             never checked unless this flag is set.
     """
 
-    relation: Optional[str] = None
-    field: str
-    raw: str
-    consistency_anchor: bool = False
+    relation: Optional[str] = Field(
+        default=None,
+        description="The relation hop name, or ``None`` for a same-entity reference.",
+    )
+    field: str = Field(description="The referenced field name.")
+    raw: str = Field(
+        description="The original, unparsed reference string (kept for error messages)."
+    )
+    consistency_anchor: bool = Field(
+        default=False,
+        description=(
+            "When true, curation's consistency check treats the referenced value as an "
+            "anchor that must appear (at least partially) in the generated text. Defaults "
+            "false; anchoring is opt-in only, so a reference is never checked unless this "
+            "flag is set."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -105,9 +118,13 @@ class Constraint(_Base):
         raw: The original, unparsed constraint string.
     """
 
-    op: Literal["!="]
-    other: str
-    raw: str
+    op: Literal["!="] = Field(
+        description='The constraint operator. Only ``"!="`` is currently supported.'
+    )
+    other: str = Field(
+        description="The name of the sibling relation this relation must differ from."
+    )
+    raw: str = Field(description="The original, unparsed constraint string.")
 
     @model_validator(mode="before")
     @classmethod
@@ -142,9 +159,15 @@ class FakerField(_Base):
         locale: Optional Faker locale (e.g. ``"en_US"``, ``"es_ES"``).
     """
 
-    generation_type: Literal["faker"]
-    provider: str = Field(min_length=1)
-    locale: Optional[str] = None
+    generation_type: Literal["faker"] = Field(description='Always ``"faker"``.')
+    provider: str = Field(
+        min_length=1,
+        description='A Faker provider name (e.g. ``"name"``, ``"uuid4"``).',
+    )
+    locale: Optional[str] = Field(
+        default=None,
+        description='Optional Faker locale (e.g. ``"en_US"``, ``"es_ES"``).',
+    )
 
 
 class _RuleBase(_Base):
@@ -168,8 +191,21 @@ class _NumericRule(_RuleBase):
             directed rounding. Ignored for ``"float"``.
     """
 
-    dtype: Literal["int", "float"] = "float"
-    round: Literal["nearest", "floor", "ceil"] = "nearest"
+    dtype: Literal["int", "float"] = Field(
+        default="float",
+        description=(
+            'Output numeric type. ``"float"`` (default) keeps full precision; ``"int"`` '
+            "rounds every sample to a whole number."
+        ),
+    )
+    round: Literal["nearest", "floor", "ceil"] = Field(
+        default="nearest",
+        description=(
+            'Rounding mode applied only when ``dtype`` is ``"int"``. ``"nearest"`` '
+            '(default) rounds to the closest integer; ``"floor"``/``"ceil"`` request '
+            'directed rounding. Ignored for ``"float"``.'
+        ),
+    )
 
 
 class NormalRule(_NumericRule):
@@ -264,8 +300,12 @@ class DerivedRule(_RuleBase):
         from_fields: Names of same-entity fields this field depends on (alias ``from``).
     """
 
-    rule: Literal["derived"]
-    from_fields: list[str] = Field(alias="from", min_length=1)
+    rule: Literal["derived"] = Field(description='Always ``"derived"``.')
+    from_fields: list[str] = Field(
+        alias="from",
+        min_length=1,
+        description="Names of same-entity fields this field depends on (alias ``from``).",
+    )
 
 
 class LLMField(_Base):
@@ -284,10 +324,21 @@ class LLMField(_Base):
             pad with embedded line breaks.
     """
 
-    generation_type: Literal["llm"]
-    prompt: str
-    context: list[ContextRef] = Field(min_length=1)
-    single_line: bool = False
+    generation_type: Literal["llm"] = Field(description='Always ``"llm"``.')
+    prompt: str = Field(description="A non-empty prompt template.")
+    context: list[ContextRef] = Field(
+        min_length=1,
+        description="A non-empty list of parsed context references.",
+    )
+    single_line: bool = Field(
+        default=False,
+        description=(
+            "When true, curation rejects generated text that contains a literal newline. "
+            "Defaults false; set it for fields that are single-line by nature (e.g. an "
+            "email ``subject``), which a chat-tuned model may otherwise pad with embedded "
+            "line breaks."
+        ),
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -342,8 +393,11 @@ class RelationDef(_Base):
         constraint: An optional parsed constraint against a sibling relation.
     """
 
-    entity: str
-    constraint: Optional[Constraint] = None
+    entity: str = Field(description="The name of the target entity.")
+    constraint: Optional[Constraint] = Field(
+        default=None,
+        description="An optional parsed constraint against a sibling relation.",
+    )
 
 
 class EntityDef(_Base):
@@ -355,9 +409,15 @@ class EntityDef(_Base):
         fields: Named field definitions.
     """
 
-    count: int = Field(gt=0)
-    relations: dict[str, RelationDef] = Field(default_factory=dict)
-    fields: dict[str, FieldDef] = Field(min_length=1)
+    count: int = Field(gt=0, description="Number of rows to generate. Must be greater than 0.")
+    relations: dict[str, RelationDef] = Field(
+        default_factory=dict,
+        description="Named relations to other entities.",
+    )
+    fields: dict[str, FieldDef] = Field(
+        min_length=1,
+        description="Named field definitions.",
+    )
 
 
 class _CycleError(ValueError):
@@ -416,9 +476,15 @@ class Schema(_Base):
         entities: Named entity definitions.
     """
 
-    name: str = Field(min_length=1)
-    seed: Optional[int] = None
-    entities: dict[str, EntityDef] = Field(min_length=1)
+    name: str = Field(min_length=1, description="A human-readable name for the schema.")
+    seed: Optional[int] = Field(
+        default=None,
+        description="An optional global random seed for deterministic generation.",
+    )
+    entities: dict[str, EntityDef] = Field(
+        min_length=1,
+        description="Named entity definitions.",
+    )
 
     @model_validator(mode="after")
     def _validate_references_and_cycles(self) -> "Schema":
