@@ -374,6 +374,7 @@ class RunManager:
                     provider=run.config.provider, model=run.config.model
                 ),
                 batch_size=run.config.batch_size,
+                output_format=run.config.output_format,
                 progress=emit,
                 cancel_check=cancel_event.is_set,
             )

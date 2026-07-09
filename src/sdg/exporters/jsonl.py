@@ -10,23 +10,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from datetime import date, datetime
 from pathlib import Path
 from typing import IO, Any, Union
 
+from ._serialization import json_default
 from .base import Exporter
-
-
-def _json_default(value: Any) -> str:
-    """Serialise values ``json`` cannot handle natively.
-
-    Datetimes and dates (produced by ``datetime_distribution`` rules) become ISO
-    8601 strings; anything else falls back to its ``str`` form so a batch is never
-    dropped over an unexpected type.
-    """
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    return str(value)
 
 
 class JsonlExporter(Exporter):
@@ -72,7 +60,7 @@ class JsonlExporter(Exporter):
             return
         handle = self._handle_for(entity)
         for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False, default=_json_default))
+            handle.write(json.dumps(row, ensure_ascii=False, default=json_default))
             handle.write("\n")
         handle.flush()
 

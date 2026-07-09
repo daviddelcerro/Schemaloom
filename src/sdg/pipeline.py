@@ -46,6 +46,9 @@ from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
 from .curation.dedup import EmbeddingModel, SemanticDeduplicator
 from .curation.diversity import DiversityAnalyzer, DiversityMetrics
 from .curation.validation import FieldValidator
+from .exporters.base import Exporter
+from .exporters.csv import CsvExporter
+from .exporters.json_array import JsonArrayExporter
 from .exporters.jsonl import JsonlExporter
 from .generators.llm import (
     FieldGenerationError,
@@ -59,6 +62,14 @@ from .schema.loader import load_schema
 from .schema.models import LLMField, Schema
 
 _DEFAULT_BATCH_SIZE = 50
+
+# Export format identifier -> Exporter class. The one place a format string is resolved
+# to an implementation; the CLI/API enum and this mapping are the two ends of the same set.
+_EXPORTERS: dict[str, type[Exporter]] = {
+    "jsonl": JsonlExporter,
+    "csv": CsvExporter,
+    "json": JsonArrayExporter,
+}
 
 _logger = logging.getLogger(__name__)
 
@@ -316,6 +327,7 @@ def generate_dataset(
     provider_config: LLMGenerationConfig,
     provider: Union[LLMProvider, None] = None,
     batch_size: int = _DEFAULT_BATCH_SIZE,
+    output_format: str = "jsonl",
     validator: Union[FieldValidator, None] = None,
     deduplicator: Union[SemanticDeduplicator, None] = None,
     consistency_checker: Union[ConsistencyChecker, None] = None,
@@ -328,8 +340,8 @@ def generate_dataset(
 
     Args:
         schema_path: Path to the YAML/JSON schema file.
-        output_dir: Directory to write per-entity ``.jsonl`` files into (created if
-            missing).
+        output_dir: Directory to write the per-entity output files into, one per entity
+            in the chosen ``output_format`` (created if missing).
         seed: Overrides the schema's ``seed`` for structural generation. When
             ``None``, the schema's seed (or the generator default) is used.
         row_overrides: Per-entity row-count overrides applied after the schema is
@@ -343,6 +355,8 @@ def generate_dataset(
             the litellm-backed provider; tests inject a stub here.
         batch_size: Rows per structural/semantic/curation/export batch. Must be
             positive.
+        output_format: Export format identifier: ``"jsonl"`` (default), ``"csv"``, or
+            ``"json"`` (a single JSON array per entity). Selects the exporter.
         validator: Field validator. Defaults to :class:`FieldValidator`.
         deduplicator: Semantic deduplicator. Defaults to a
             :class:`SemanticDeduplicator` over ``embedding_model``.
@@ -369,9 +383,16 @@ def generate_dataset(
     Raises:
         FileNotFoundError: If ``schema_path`` does not exist.
         SchemaValidationError: If the schema fails to load or validate.
-        ValueError: If ``batch_size`` is not positive, or a ``row_overrides`` entry
-            names an unknown entity or a non-positive count.
+        ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or
+            a ``row_overrides`` entry names an unknown entity or a non-positive count.
     """
+    try:
+        exporter_cls = _EXPORTERS[output_format]
+    except KeyError:
+        known = ", ".join(sorted(_EXPORTERS))
+        raise ValueError(
+            f"unknown output_format {output_format!r}; known formats: {known}"
+        ) from None
     schema = load_schema(schema_path)
     _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
@@ -407,7 +428,7 @@ def generate_dataset(
 
     async def _run() -> None:
         generated: GeneratedData = {name: [] for name in schema.entities}
-        with JsonlExporter(out_dir) as exporter:
+        with exporter_cls(out_dir) as exporter:
             for entity_name, batch in structural_gen.iter_batches(batch_size):
                 # Graceful cancellation: honour a request at the batch boundary so the
                 # in-flight batch is never abandoned half-written and every batch already

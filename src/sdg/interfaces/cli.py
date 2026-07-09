@@ -63,11 +63,14 @@ class Provider(str, Enum):
 class OutputFormat(str, Enum):
     """A supported export format.
 
-    Only ``jsonl`` exists today (the pipeline's sole exporter). This enum exists so a
-    new format is added by extending it, not by widening a free-form string.
+    Each member maps to one pipeline exporter. This enum exists so a new format is added
+    by extending it, not by widening a free-form string; its values are the same strings
+    the pipeline's exporter mapping keys on.
     """
 
     JSONL = "jsonl"
+    CSV = "csv"
+    JSON = "json"
 
 
 def _configure_logging(*, quiet: bool, verbose: bool) -> None:
@@ -197,7 +200,6 @@ def generate(
     failure); a partial run that discards some rows but delivers at least one per
     entity is a success.
     """
-    _ = output_format  # only jsonl exists today; the pipeline exporter is fixed.
     try:
         row_overrides = _parse_row_overrides(rows)
         provider_config = LLMGenerationConfig(provider=provider.value, model=model)
@@ -208,6 +210,7 @@ def generate(
             seed=seed,
             row_overrides=row_overrides,
             provider_config=provider_config,
+            output_format=output_format.value,
         )
     except typer.Exit:
         raise

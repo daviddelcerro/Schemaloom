@@ -1,0 +1,121 @@
+"""End-to-end: the ``output_format`` selects the exporter and produces that file type.
+
+Runs the real pipeline (with a stubbed provider and embedding model, no network) once per
+format and asserts the right per-entity file exists and parses. Also asserts an unknown
+format is rejected with ``ValueError`` before any generation, like the function's other
+input validation.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+
+from sdg.curation.dedup import SemanticDeduplicator
+from sdg.curation.diversity import DiversityAnalyzer
+from sdg.generators.llm import LLMGenerationConfig
+from sdg.pipeline import generate_dataset
+
+_SEED = 7
+
+_SCHEMA: dict[str, Any] = {
+    "name": "mini",
+    "seed": _SEED,
+    "entities": {
+        "user": {
+            "count": 4,
+            "fields": {
+                "user_id": {"generation_type": "faker", "provider": "uuid4"},
+                "full_name": {"generation_type": "faker", "provider": "name"},
+            },
+        },
+    },
+}
+
+
+class _HashEmbeddingModel:
+    """Distinct strings -> orthogonal one-hot vectors (exact-match curation, offline)."""
+
+    _DIM = 256
+
+    def __init__(self) -> None:
+        self._index: dict[str, int] = {}
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        matrix = np.zeros((len(texts), self._DIM), dtype=np.float64)
+        for row, text in enumerate(texts):
+            idx = self._index.setdefault(text, len(self._index))
+            matrix[row, idx % self._DIM] = 1.0
+        return matrix
+
+
+class _EchoProvider:
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        return prompt
+
+
+def _write_schema(tmp_path: Path) -> Path:
+    path = tmp_path / "schema.yaml"
+    path.write_text(yaml.safe_dump(_SCHEMA, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _run(tmp_path: Path, output_format: str) -> Path:
+    out_dir = tmp_path / output_format
+    model = _HashEmbeddingModel()
+    generate_dataset(
+        _write_schema(tmp_path),
+        out_dir,
+        seed=_SEED,
+        provider_config=LLMGenerationConfig(provider="openai", model="gpt-4o-mini"),
+        provider=_EchoProvider(),
+        output_format=output_format,
+        deduplicator=SemanticDeduplicator(model=model),
+        diversity_analyzer=DiversityAnalyzer(model=model),
+    )
+    return out_dir
+
+
+def test_jsonl_format_produces_jsonl_file(tmp_path: Path) -> None:
+    out_dir = _run(tmp_path, "jsonl")
+    path = out_dir / "user.jsonl"
+    assert path.exists()
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    assert len(rows) == 4
+
+
+def test_csv_format_produces_csv_file(tmp_path: Path) -> None:
+    out_dir = _run(tmp_path, "csv")
+    path = out_dir / "user.csv"
+    assert path.exists()
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 4
+    assert set(rows[0].keys()) == {"user_id", "full_name"}
+
+
+def test_json_format_produces_json_array_file(tmp_path: Path) -> None:
+    out_dir = _run(tmp_path, "json")
+    path = out_dir / "user.json"
+    assert path.exists()
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert isinstance(rows, list)
+    assert len(rows) == 4
+
+
+def test_unknown_format_raises_value_error(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown output_format"):
+        generate_dataset(
+            _write_schema(tmp_path),
+            tmp_path / "out",
+            seed=_SEED,
+            provider_config=LLMGenerationConfig(provider="openai", model="gpt-4o-mini"),
+            provider=_EchoProvider(),
+            output_format="parquet",
+        )
