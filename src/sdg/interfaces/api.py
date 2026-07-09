@@ -15,6 +15,8 @@ Endpoints:
 - ``GET /runs/{id}/events`` — Server-Sent Events progress stream, terminated by a final
   ``run_completed`` event so clients stop listening.
 - ``POST /runs/{id}/cancel`` — request graceful cancellation.
+- ``GET /runs/{id}/files`` — list the output files a run has produced (partial mid-run).
+- ``GET /runs/{id}/files/{filename}`` — download one output file of the run.
 
 Secrets: the request body **never** accepts a provider API key, and no key is ever placed
 in a response, error, or log. Provider credentials come from the server environment only
@@ -33,7 +35,7 @@ from typing import Any, Optional, Union
 import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..runs import RunConfig, RunManager, run_to_dict
@@ -312,3 +314,61 @@ async def stream_events(run_id: str) -> StreamingResponse:
             yield f"data: {json.dumps(event.to_dict(), default=str)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+# Media type per output-file extension. Downloads outside this map fall back to a generic
+# binary type so the browser saves rather than renders them.
+_MEDIA_TYPES = {
+    ".json": "application/json",
+    ".csv": "text/csv",
+    ".jsonl": "application/x-ndjson",
+}
+
+
+def _list_output_files(output_dir: Optional[Path]) -> list[Path]:
+    """Return the run's output files (regular files only), or ``[]`` if none/no dir."""
+    if output_dir is None or not output_dir.is_dir():
+        return []
+    return sorted(p for p in output_dir.iterdir() if p.is_file())
+
+
+@app.get("/runs/{run_id}/files")
+async def list_run_files(run_id: str) -> dict[str, Any]:
+    """List the files a run has produced so far.
+
+    Works mid-run — exporters flush per batch — so the listing may be partial; the
+    ``run_status`` field lets a client label an in-progress download as partial rather
+    than treat an incomplete listing as an error. Returns ``404`` only if the run itself
+    is unknown; a run that has not started producing output yields an empty ``files``
+    list, not an error.
+    """
+    run = manager.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"unknown run: {run_id}")
+    files = [
+        {"filename": p.name, "entity": p.stem, "size_bytes": p.stat().st_size}
+        for p in _list_output_files(run.output_dir)
+    ]
+    return {"run_status": run.status.value, "files": files}
+
+
+# GET streams the file; HEAD lets a client probe existence (the frontend does this before a
+# download so a stale link surfaces as an inline error instead of navigating to an error page).
+@app.api_route("/runs/{run_id}/files/{filename}", methods=["GET", "HEAD"])
+async def download_run_file(run_id: str, filename: str) -> FileResponse:
+    """Stream one of a run's output files as a download.
+
+    ``filename`` is validated against the exact set of files present in *this run's* own
+    output directory — never resolved as a path join against user input — so a
+    traversal attempt (``../``) or any name that is not a real file in this run matches
+    nothing and returns ``404``. The ``404`` (rather than ``400``) also avoids leaking
+    whether such a path exists elsewhere on the server.
+    """
+    run = manager.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"unknown run: {run_id}")
+    match = next((p for p in _list_output_files(run.output_dir) if p.name == filename), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"no such file for run {run_id}: {filename}")
+    media_type = _MEDIA_TYPES.get(match.suffix.lower(), "application/octet-stream")
+    return FileResponse(match, media_type=media_type, filename=match.name)
