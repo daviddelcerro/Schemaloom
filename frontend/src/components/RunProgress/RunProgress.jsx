@@ -7,6 +7,7 @@ import {
   listRunFiles,
   runFileUrl,
 } from "../../api/client.js";
+import DatasetReview from "../DatasetReview/DatasetReview.jsx";
 
 // Live run monitor. It hydrates from GET /runs/{id} first (poll-safe, so a terminal run
 // reloaded from scratch still shows its outcome) and only then opens the SSE stream — a
@@ -15,7 +16,11 @@ import {
 // per-entity, driven by `batch_progress` events.
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
-const MAX_REJECTIONS = 50;
+
+// Cap the in-memory review list so a very large run doesn't grow the tab's memory unbounded.
+// On overflow the oldest curated row is dropped; `curatedSeen` keeps the true total so the
+// review panel can say "latest N of M" instead of silently losing older rows.
+const MAX_CURATED_ROWS = 2000;
 
 const STATUS_STYLE = {
   pending: { label: "Pending", cls: "border-line-strong bg-surface-raised text-ink-secondary" },
@@ -34,12 +39,18 @@ const STATUS_STYLE = {
 export default function RunProgress({ runId, entityOrder, onReset }) {
   const [status, setStatus] = useState("pending");
   const [progress, setProgress] = useState(() => initialProgress(entityOrder));
-  const [rejections, setRejections] = useState([]);
+  // Accumulated curated rows (accepted + rejected) for the review panel, newest first, capped
+  // at MAX_CURATED_ROWS. `curatedSeen` is the running total of every row_curated event, which
+  // can exceed the capped list length.
+  const [curatedRows, setCuratedRows] = useState([]);
+  const [curatedSeen, setCuratedSeen] = useState(0);
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [feedOpen, setFeedOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  // Monotonic sequence stamped on each curated row so table rows keep a stable React key as
+  // newer rows prepend (which preserves per-cell expand state on reorder).
+  const curatedSeqRef = useRef(0);
   // `streamDropped` marks that the SSE connection died before the terminal event; we fall
   // back to a one-shot poll so the panel doesn't sit forever on stale state.
   const [streamDropped, setStreamDropped] = useState(false);
@@ -133,20 +144,28 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
           const cur = prev[payload.entity] ?? emptyEntity();
           return { ...prev, [payload.entity]: { ...cur, curated: cur.curated + 1 } };
         });
-        if (payload.accepted === false) {
-          setRejections((prev) =>
-            [
-              {
+        // Accumulate both accepted and rejected rows for the review panel.
+        const seq = curatedSeqRef.current++;
+        const record =
+          payload.accepted === false
+            ? {
+                seq,
                 entity: payload.entity,
                 rowId: payload.row_id,
+                accepted: false,
                 field: payload.field,
                 check: payload.check,
                 reason: payload.reason,
-              },
-              ...prev,
-            ].slice(0, MAX_REJECTIONS),
-          );
-        }
+              }
+            : {
+                seq,
+                entity: payload.entity,
+                rowId: payload.row_id,
+                accepted: true,
+                row: payload.row ?? {},
+              };
+        setCuratedRows((prev) => [record, ...prev].slice(0, MAX_CURATED_ROWS));
+        setCuratedSeen((n) => n + 1);
       } else if (type === "run_completed") {
         setStatus(payload.status);
         setSummary(payload.summary ?? null);
@@ -267,11 +286,7 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
         </ul>
       </div>
 
-      <ActivityFeed
-        rejections={rejections}
-        open={feedOpen}
-        onToggle={() => setFeedOpen((v) => !v)}
-      />
+      <DatasetReview rows={curatedRows} totalSeen={curatedSeen} cap={MAX_CURATED_ROWS} />
 
       <DownloadsPanel
         runId={runId}
@@ -345,57 +360,6 @@ function EntityProgressRow({ index, name, data }) {
         />
       </div>
     </li>
-  );
-}
-
-function ActivityFeed({ rejections, open, onToggle }) {
-  return (
-    <div className="rounded-lg border border-line bg-surface">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between px-4 py-2.5 text-body text-ink-secondary hover:text-ink-primary focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-line-focus"
-      >
-        <span className="flex items-center gap-2">
-          <span aria-hidden="true" className="font-mono text-caption">
-            {open ? "-" : "+"}
-          </span>
-          Rejected rows
-        </span>
-        <span className="font-mono text-caption text-ink-tertiary">
-          {rejections.length}
-          {rejections.length === MAX_REJECTIONS ? " (latest)" : ""}
-        </span>
-      </button>
-      {open && (
-        <div className="border-t border-line px-4 py-3">
-          {rejections.length === 0 ? (
-            <p className="text-caption text-ink-tertiary">
-              No rows rejected yet. Rejections appear here as curation runs.
-            </p>
-          ) : (
-            <ul className="flex flex-col gap-2">
-              {rejections.map((r, i) => (
-                <li
-                  key={`${r.rowId}-${i}`}
-                  className="border-l-[3px] border-error bg-error-muted px-2.5 py-1.5"
-                >
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-caption">
-                    <span className="text-ink-primary">{r.entity}</span>
-                    {r.field && <span className="text-ink-secondary">.{r.field}</span>}
-                    <span className="rounded bg-surface-raised px-1.5 py-0.5 text-ink-secondary">
-                      {r.check}
-                    </span>
-                  </div>
-                  {r.reason && <p className="mt-1 text-caption text-ink-secondary">{r.reason}</p>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
   );
 }
 

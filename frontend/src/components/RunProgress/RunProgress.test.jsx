@@ -87,11 +87,14 @@ describe("RunProgress", () => {
     expect(screen.getByText("gen 2 · cur 2 / 15")).toBeInTheDocument();
   });
 
-  it("records rejected rows in the activity feed", async () => {
+  it("accumulates a rejected row into the review panel, which auto-opens", async () => {
     getRun.mockResolvedValue(RUNNING_RUN);
     const stream = wireStream();
     render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
     await waitFor(() => expect(stream.hasHandler()).toBe(true));
+
+    // Before any curated row: empty-state copy, not the table.
+    expect(screen.getByText(/no rows curated yet/i)).toBeInTheDocument();
 
     stream.emit({
       event_type: "row_curated",
@@ -105,10 +108,10 @@ describe("RunProgress", () => {
       },
     });
 
-    // Expand the collapsed feed.
-    fireEvent.click(screen.getByRole("button", { name: /rejected rows/i }));
+    // The panel is a primary feature: it opens on the first curated row without a click.
     expect(screen.getByText(/does not match sender/i)).toBeInTheDocument();
     expect(screen.getByText("consistency")).toBeInTheDocument();
+    expect(screen.getByText("rejected")).toBeInTheDocument();
   });
 
   it("shows the terminal summary on run_completed", async () => {
