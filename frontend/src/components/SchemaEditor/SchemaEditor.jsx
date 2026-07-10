@@ -3,7 +3,8 @@ import CodeMirror from "@uiw/react-codemirror";
 import { yaml } from "@codemirror/lang-yaml";
 
 import { getDslCatalog, validateSchema } from "../../api/client.js";
-import { DEFAULT_SCHEMA, DEFAULT_SCHEMA_NAME } from "../../data/defaultSchema.js";
+import { DEFAULT_SCHEMA } from "../../data/defaultSchema.js";
+import { TEMPLATES } from "../../data/templates/index.js";
 import { buildSchemaExtensions, insertSnippet, SNIPPETS } from "./schemaAssist.js";
 import { buildFix, applyFix } from "./quickFix.js";
 import { hasComments } from "./schemaModel.js";
@@ -29,6 +30,10 @@ import VisualSchemaEditor from "./VisualSchemaEditor.jsx";
  */
 export default function SchemaEditor({ onValidatedReport, onValidatedContent }) {
   const [content, setContent] = useState(DEFAULT_SCHEMA);
+  // The picked template, and the exact text it put in the editor. Comparing that text against
+  // `content` is the whole "unsaved changes" check — no dirty flag to keep in sync.
+  const [templateId, setTemplateId] = useState(TEMPLATES[0].id);
+  const [templateContent, setTemplateContent] = useState(DEFAULT_SCHEMA);
   // status: "idle" | "validating" | "success" | "error"
   const [status, setStatus] = useState("idle");
   const [report, setReport] = useState(null);
@@ -103,6 +108,25 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     insertSnippet(viewRef.current, template);
   }
 
+  // Loading a template is the same state as a fresh paste: new text, nothing validated yet. The
+  // dependency graph is cleared too — the last report describes a schema no longer in the editor.
+  function handlePickTemplate(id) {
+    const template = TEMPLATES.find((entry) => entry.id === id);
+    if (!template || template.content === content) return;
+    // ponytail: native confirm(). A custom modal buys nothing until there is more to say here.
+    if (content !== templateContent && !window.confirm("Discard the current schema and load this template?")) {
+      return;
+    }
+    setTemplateId(template.id);
+    setTemplateContent(template.content);
+    setContent(template.content);
+    setReport(null);
+    setErrors([]);
+    setStatus("idle");
+    onValidatedReport?.(null);
+    onValidatedContent?.(null);
+  }
+
   // A Visual edit re-emits the whole document. If it had comments and we haven't warned yet,
   // surface the round-trip caveat once (never mangle a hand-written file silently).
   function handleVisualChange(nextText) {
@@ -118,7 +142,7 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         <div>
           <h2 className="text-heading font-semibold text-ink-primary">Schema</h2>
           <p className="text-caption text-ink-tertiary">
-            Editing example: <span className="font-mono">{DEFAULT_SCHEMA_NAME}</span>
+            Start from a template, or edit it into your own.
           </p>
         </div>
         <button
@@ -130,6 +154,8 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
           {status === "validating" ? "Validating…" : "Run validation"}
         </button>
       </div>
+
+      <TemplatePicker templateId={templateId} onPick={handlePickTemplate} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ModeToggle mode={mode} onChange={setMode} />
@@ -184,6 +210,31 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         onApplyFix={handleApplyFix}
       />
     </section>
+  );
+}
+
+// ponytail: a native <select>, not a chip row or a modal. It fits the six descriptions without
+// wrapping, is keyboard- and screen-reader-accessible for free, and stays a quick starting point
+// rather than a "new project" flow.
+function TemplatePicker({ templateId, onPick }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <label htmlFor="schema-template" className="text-caption text-ink-secondary">
+        Template
+      </label>
+      <select
+        id="schema-template"
+        value={templateId}
+        onChange={(event) => onPick(event.target.value)}
+        className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 py-1 text-caption text-ink-primary transition hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+      >
+        {TEMPLATES.map((template) => (
+          <option key={template.id} value={template.id}>
+            {template.label} — {template.description}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 

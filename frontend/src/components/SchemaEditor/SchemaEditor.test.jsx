@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 
 import SchemaEditor from "./SchemaEditor.jsx";
 import { validateSchema, getDslCatalog } from "../../api/client.js";
+import { TEMPLATES } from "../../data/templates/index.js";
 
 // The API client is mocked — these tests never touch a real backend.
 vi.mock("../../api/client.js", () => ({
@@ -161,5 +162,49 @@ describe("SchemaEditor", () => {
     await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(1));
     fireEvent.click(fixButton);
     await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(2));
+  });
+
+  it("loads the picked template, resets validation to idle, and clears the graph", async () => {
+    validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
+    const onValidatedReport = vi.fn();
+    render(<SchemaEditor onValidatedReport={onValidatedReport} />);
+
+    // The first template is the default one, so first-run behavior is unchanged.
+    expect(screen.getByLabelText(/template/i)).toHaveValue(TEMPLATES[0].id);
+
+    fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
+    await screen.findByText(/is valid/i);
+
+    fireEvent.change(screen.getByLabelText(/template/i), { target: { value: "iot_sensors" } });
+
+    // Back to idle, and the stale report is withdrawn from the dependency graph.
+    expect(screen.getByTestId("validation-result")).toHaveTextContent(/run validation/i);
+    expect(onValidatedReport).toHaveBeenLastCalledWith(null);
+
+    // Selection is not auto-validated: validateSchema still ran only once, and the next
+    // explicit validation submits the newly loaded template.
+    expect(validateSchema).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
+    await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(2));
+    expect(validateSchema.mock.calls[1][0]).toBe(
+      TEMPLATES.find((entry) => entry.id === "iot_sensors").content,
+    );
+  });
+
+  it("confirms before a template discards edited content, and keeps it when declined", () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+
+    // An edit in the Visual view makes the editor content diverge from the loaded template.
+    fireEvent.click(screen.getByRole("button", { name: /add entity/i }));
+
+    fireEvent.change(screen.getByLabelText(/template/i), { target: { value: "iot_sensors" } });
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    // Declined: the picker snaps back and the edited schema survives.
+    expect(screen.getByLabelText(/template/i)).toHaveValue(TEMPLATES[0].id);
+    expect(screen.getByLabelText("new_entity name")).toBeInTheDocument();
+
+    confirmSpy.mockRestore();
   });
 });
