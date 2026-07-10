@@ -207,4 +207,18 @@ describe("SchemaEditor", () => {
 
     confirmSpy.mockRestore();
   });
+
+  it("resets edits back to the selected template when confirmed", () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /add entity/i }));
+    expect(screen.getByLabelText("new_entity name")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /reset changes/i }));
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("new_entity name")).toBeNull();
+    confirmSpy.mockRestore();
+  });
 });

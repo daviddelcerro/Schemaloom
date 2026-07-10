@@ -53,9 +53,9 @@ function commitRename(event, current, apply, onChange, fallback) {
  * @param {string} props.content   Current YAML text (source of truth).
  * @param {import("../../api/client.js").DslCatalog} [props.catalog]  Cached /schema/dsl catalog.
  * @param {(nextYaml: string) => void} props.onChange  Called with re-emitted YAML on any edit.
- * @param {() => void} props.onStartTemplate  Load the starter template into an empty editor.
+ * @param {() => void} props.onResetTemplate  Reload the selected template, discarding edits.
  */
-export default function VisualSchemaEditor({ content, catalog, onChange, onStartTemplate }) {
+export default function VisualSchemaEditor({ content, catalog, onChange, onResetTemplate }) {
   const [selected, setSelected] = useState(null); // { entity, field } | null
 
   const model = readModel(content);
@@ -84,10 +84,10 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onStart
         className="dot-grid rounded-lg border border-line bg-surface-inset px-4 py-6"
       >
         <p className="text-body text-ink-secondary">
-          No entities yet — start from a template or add one.
+          No entities yet — reset to the selected template, or add one.
         </p>
         <div className="mt-3 flex gap-2">
-          <SecondaryButton onClick={onStartTemplate}>Start from template</SecondaryButton>
+          <SecondaryButton onClick={onResetTemplate}>Reset changes</SecondaryButton>
           <SecondaryButton onClick={() => onChange(addEntity(content, "new_entity"))}>
             Add entity
           </SecondaryButton>
@@ -124,7 +124,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onStart
         <SecondaryButton onClick={() => onChange(addEntity(content, "new_entity"))}>
           Add entity
         </SecondaryButton>
-        <SecondaryButton onClick={onStartTemplate}>Start from template</SecondaryButton>
+        <SecondaryButton onClick={onResetTemplate}>Reset changes</SecondaryButton>
         <button
           type="button"
           disabled

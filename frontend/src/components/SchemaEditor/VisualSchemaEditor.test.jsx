@@ -46,7 +46,7 @@ entities:
 
 describe("VisualSchemaEditor", () => {
   it("renders entity cards and scannable field badges from the YAML (YAML -> Visual)", () => {
-    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={vi.fn()} onStartTemplate={vi.fn()} />);
+    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={vi.fn()} onResetTemplate={vi.fn()} />);
 
     const card = screen.getByDisplayValue("person").closest("section");
     expect(within(card).getByDisplayValue("full_name")).toBeInTheDocument();
@@ -57,7 +57,7 @@ describe("VisualSchemaEditor", () => {
 
   it("edits a field param and re-emits YAML (Visual -> YAML)", () => {
     const onChange = vi.fn();
-    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onStartTemplate={vi.fn()} />);
+    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onResetTemplate={vi.fn()} />);
 
     // Expand the `age` field to reveal its catalog-driven controls.
     fireEvent.click(screen.getByRole("button", { name: /age/i }));
@@ -71,7 +71,7 @@ describe("VisualSchemaEditor", () => {
 
   it("switches generation_type through the catalog-driven select", () => {
     const onChange = vi.fn();
-    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onStartTemplate={vi.fn()} />);
+    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onResetTemplate={vi.fn()} />);
 
     fireEvent.click(screen.getByRole("button", { name: /age/i }));
     fireEvent.change(screen.getByLabelText("generation_type"), { target: { value: "faker" } });
@@ -84,7 +84,7 @@ describe("VisualSchemaEditor", () => {
 
   it("renames an entity and a field via their inline inputs (Visual -> YAML)", () => {
     const onChange = vi.fn();
-    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onStartTemplate={vi.fn()} />);
+    render(<VisualSchemaEditor content={SCHEMA} catalog={CATALOG} onChange={onChange} onResetTemplate={vi.fn()} />);
 
     const entityInput = screen.getByDisplayValue("person");
     fireEvent.change(entityInput, { target: { value: "people" } });
@@ -99,7 +99,7 @@ describe("VisualSchemaEditor", () => {
 
   it("shows the plain error state for invalid YAML and keeps YAML as the escape hatch", () => {
     render(
-      <VisualSchemaEditor content={"name: demo\n  : : :\n"} catalog={CATALOG} onChange={vi.fn()} onStartTemplate={vi.fn()} />,
+      <VisualSchemaEditor content={"name: demo\n  : : :\n"} catalog={CATALOG} onChange={vi.fn()} onResetTemplate={vi.fn()} />,
     );
     expect(screen.getByText(/fix them to edit visually/i)).toBeInTheDocument();
   });

@@ -110,13 +110,12 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
 
   // Loading a template is the same state as a fresh paste: new text, nothing validated yet. The
   // dependency graph is cleared too — the last report describes a schema no longer in the editor.
-  function handlePickTemplate(id) {
+  // Reloading the *current* template is the same operation, which is what "Reset changes" is.
+  function loadTemplate(id, confirmMessage) {
     const template = TEMPLATES.find((entry) => entry.id === id);
     if (!template || template.content === content) return;
     // ponytail: native confirm(). A custom modal buys nothing until there is more to say here.
-    if (content !== templateContent && !window.confirm("Discard the current schema and load this template?")) {
-      return;
-    }
+    if (content !== templateContent && !window.confirm(confirmMessage)) return;
     setTemplateId(template.id);
     setTemplateContent(template.content);
     setContent(template.content);
@@ -155,7 +154,10 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         </button>
       </div>
 
-      <TemplatePicker templateId={templateId} onPick={handlePickTemplate} />
+      <TemplatePicker
+        templateId={templateId}
+        onPick={(id) => loadTemplate(id, "Discard the current schema and load this template?")}
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ModeToggle mode={mode} onChange={setMode} />
@@ -183,7 +185,7 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
           content={content}
           catalog={catalog}
           onChange={handleVisualChange}
-          onStartTemplate={() => setContent(DEFAULT_SCHEMA)}
+          onResetTemplate={() => loadTemplate(templateId, "Discard your changes and reload this template?")}
         />
       ) : (
         <div className="overflow-hidden rounded-lg border border-line">
