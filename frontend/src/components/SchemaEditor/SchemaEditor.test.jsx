@@ -1,14 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 import SchemaEditor from "./SchemaEditor.jsx";
-import { validateSchema, getDslCatalog } from "../../api/client.js";
-import { TEMPLATES } from "../../data/templates/index.js";
+import {
+  validateSchema,
+  getDslCatalog,
+  getSchemaTemplates,
+  createSchemaInit,
+  subscribeToSchemaInitEvents,
+} from "../../api/client.js";
 
 // The API client is mocked — these tests never touch a real backend.
 vi.mock("../../api/client.js", () => ({
   validateSchema: vi.fn(),
   getDslCatalog: vi.fn(),
+  getSchemaTemplates: vi.fn(),
+  createSchemaInit: vi.fn(),
+  getSchemaInit: vi.fn(),
+  subscribeToSchemaInitEvents: vi.fn(),
 }));
 
 // A tiny catalog so the assisted-editing wiring (fetched once on mount) has something to read.
@@ -26,6 +35,30 @@ const CATALOG = {
   },
   constraint_grammar: { supported: ["!= <relation_name>"], note: "..." },
 };
+
+// Two templates in the same shape GET /schema/templates returns (name/description/content).
+const EMAILS_CONTENT = `name: emails
+entities:
+  person:
+    count: 15
+    fields:
+      full_name:
+        generation_type: faker
+        provider: name
+`;
+const IOT_CONTENT = `name: iot_sensors
+entities:
+  devices:
+    count: 10
+    fields:
+      device_id:
+        generation_type: faker
+        provider: uuid4
+`;
+const TEMPLATES = [
+  { name: "emails", description: "two people per row", content: EMAILS_CONTENT },
+  { name: "iot_sensors", description: "purely structural", content: IOT_CONTENT },
+];
 
 const SUCCESS_REPORT = {
   name: "emails_between_people",
@@ -49,33 +82,63 @@ const SUCCESS_REPORT = {
   },
 };
 
+/** Render and wait for the template catalog to land in the editor. */
+async function renderEditor(props = {}) {
+  const result = render(<SchemaEditor onValidatedReport={vi.fn()} {...props} />);
+  await screen.findByLabelText(/template/i);
+  return result;
+}
+
 describe("SchemaEditor", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getDslCatalog.mockResolvedValue(CATALOG);
+    getSchemaTemplates.mockResolvedValue(TEMPLATES);
+    subscribeToSchemaInitEvents.mockReturnValue(() => {});
   });
 
-  it("renders the editor and a Validate button", () => {
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+  it("renders the editor and a Validate button", async () => {
+    await renderEditor();
     expect(screen.getByRole("button", { name: /run validation/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/schema editor/i)).toBeInTheDocument();
   });
 
+  it("loads the first template from GET /schema/templates as the default schema", async () => {
+    validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
+    await renderEditor();
+
+    expect(getSchemaTemplates).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText(/template/i)).toHaveValue("emails");
+
+    // The editor's content is the first template's YAML, verbatim.
+    fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
+    await waitFor(() => expect(validateSchema).toHaveBeenCalledWith(EMAILS_CONTENT));
+  });
+
+  it("stays usable when the template catalog cannot be fetched", async () => {
+    getSchemaTemplates.mockRejectedValue(new Error("Failed to fetch schema templates (500)"));
+    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+
+    // The failure is stated, and the editor (plus the description-based generator) still renders.
+    expect(await screen.findByText(/failed to fetch schema templates/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /run validation/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^description$/i)).toBeInTheDocument();
+  });
+
   it("calls validateSchema when the Validate button is clicked", async () => {
     validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    await renderEditor();
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
 
     await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(1));
-    // It is called with the editor's (default) content string.
     expect(typeof validateSchema.mock.calls[0][0]).toBe("string");
   });
 
   it("shows success info and lifts the report up on a valid schema", async () => {
     validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
     const onValidatedReport = vi.fn();
-    render(<SchemaEditor onValidatedReport={onValidatedReport} />);
+    await renderEditor({ onValidatedReport });
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
 
@@ -105,7 +168,7 @@ describe("SchemaEditor", () => {
       ],
     });
     const onValidatedReport = vi.fn();
-    render(<SchemaEditor onValidatedReport={onValidatedReport} />);
+    await renderEditor({ onValidatedReport });
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
 
@@ -120,14 +183,14 @@ describe("SchemaEditor", () => {
     expect(within(alert).queryByRole("button", { name: /did you mean/i })).toBeNull();
   });
 
-  it("defaults to the Visual view with a mode toggle", () => {
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+  it("defaults to the Visual view with a mode toggle", async () => {
+    await renderEditor();
     expect(screen.getByTestId("visual-editor")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: /editor mode/i })).toBeInTheDocument();
   });
 
-  it("switches to the YAML view and shows the snippet insert buttons there", () => {
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+  it("switches to the YAML view and shows the snippet insert buttons there", async () => {
+    await renderEditor();
     // Snippet-insert buttons belong to the YAML view (they insert into CodeMirror).
     expect(screen.queryByRole("button", { name: "+ Entity" })).toBeNull();
 
@@ -153,7 +216,7 @@ describe("SchemaEditor", () => {
         },
       ],
     });
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    await renderEditor();
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
 
@@ -167,10 +230,10 @@ describe("SchemaEditor", () => {
   it("loads the picked template, resets validation to idle, and clears the graph", async () => {
     validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
     const onValidatedReport = vi.fn();
-    render(<SchemaEditor onValidatedReport={onValidatedReport} />);
+    await renderEditor({ onValidatedReport });
 
     // The first template is the default one, so first-run behavior is unchanged.
-    expect(screen.getByLabelText(/template/i)).toHaveValue(TEMPLATES[0].id);
+    expect(screen.getByLabelText(/template/i)).toHaveValue("emails");
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
     await screen.findByText(/is valid/i);
@@ -186,14 +249,12 @@ describe("SchemaEditor", () => {
     expect(validateSchema).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
     await waitFor(() => expect(validateSchema).toHaveBeenCalledTimes(2));
-    expect(validateSchema.mock.calls[1][0]).toBe(
-      TEMPLATES.find((entry) => entry.id === "iot_sensors").content,
-    );
+    expect(validateSchema.mock.calls[1][0]).toBe(IOT_CONTENT);
   });
 
-  it("confirms before a template discards edited content, and keeps it when declined", () => {
+  it("confirms before a template discards edited content, and keeps it when declined", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    await renderEditor();
 
     // An edit in the Visual view makes the editor content diverge from the loaded template.
     fireEvent.click(screen.getByRole("button", { name: /add entity/i }));
@@ -202,15 +263,15 @@ describe("SchemaEditor", () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     // Declined: the picker snaps back and the edited schema survives.
-    expect(screen.getByLabelText(/template/i)).toHaveValue(TEMPLATES[0].id);
+    expect(screen.getByLabelText(/template/i)).toHaveValue("emails");
     expect(screen.getByLabelText("new_entity name")).toBeInTheDocument();
 
     confirmSpy.mockRestore();
   });
 
-  it("resets edits back to the selected template when confirmed", () => {
+  it("resets edits back to the loaded schema when confirmed", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<SchemaEditor onValidatedReport={vi.fn()} />);
+    await renderEditor();
 
     fireEvent.click(screen.getByRole("button", { name: /add entity/i }));
     expect(screen.getByLabelText("new_entity name")).toBeInTheDocument();
@@ -220,5 +281,83 @@ describe("SchemaEditor", () => {
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(screen.queryByLabelText("new_entity name")).toBeNull();
     confirmSpy.mockRestore();
+  });
+
+  it("loads a valid AI draft into the editor with a success-toned note", async () => {
+    validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
+    createSchemaInit.mockResolvedValue({ id: "init-1", status: "running" });
+    await renderEditor();
+
+    fireEvent.change(screen.getByLabelText(/^description$/i), {
+      target: { value: "support tickets" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /generate schema/i }));
+
+    await waitFor(() => expect(subscribeToSchemaInitEvents).toHaveBeenCalledTimes(1));
+    const onEvent = subscribeToSchemaInitEvents.mock.calls[0][1];
+    act(() =>
+      onEvent({
+        event_type: "init_completed",
+        payload: {
+          status: "completed",
+          valid: true,
+          attempts_used: 1,
+          schema: IOT_CONTENT,
+          errors: [],
+          error: null,
+        },
+      }),
+    );
+
+    expect(await screen.findByText(/ai-drafted from your description/i)).toBeInTheDocument();
+    // The draft is what the editor now holds — and it is not a template any more.
+    expect(screen.getByLabelText(/template/i)).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
+    await waitFor(() => expect(validateSchema).toHaveBeenCalledWith(IOT_CONTENT));
+  });
+
+  it("keeps an invalid draft and feeds its errors into the existing result panel", async () => {
+    createSchemaInit.mockResolvedValue({ id: "init-2", status: "running" });
+    const onValidatedReport = vi.fn();
+    await renderEditor({ onValidatedReport });
+
+    fireEvent.change(screen.getByLabelText(/^description$/i), {
+      target: { value: "support tickets" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /generate schema/i }));
+
+    await waitFor(() => expect(subscribeToSchemaInitEvents).toHaveBeenCalledTimes(1));
+    const onEvent = subscribeToSchemaInitEvents.mock.calls[0][1];
+    act(() =>
+      onEvent({
+        event_type: "init_completed",
+        payload: {
+          status: "completed",
+          valid: false,
+          attempts_used: 3,
+          schema: IOT_CONTENT,
+          errors: [
+            {
+              entity: "person",
+              field: "age",
+              key: "round",
+              message: "Input should be 'nearest', 'floor' or 'ceil' (got 'nearset')",
+              type: "literal_error",
+              input: "nearset",
+              ctx: { expected: "'nearest', 'floor' or 'ceil'" },
+            },
+          ],
+        },
+      }),
+    );
+
+    // Warning-toned note, not an error: an exhausted attempt budget is expected behaviour.
+    expect(await screen.findByText(/1 issue remain/i)).toBeInTheDocument();
+    // The errors land in the one result panel, with its quick-fix machinery already attached.
+    const panel = screen.getByTestId("validation-result");
+    expect(panel).toHaveTextContent(/1 error found/i);
+    expect(within(panel).getByRole("button", { name: /did you mean 'nearest'\?/i })).toBeInTheDocument();
+    // The draft is never discarded, and no run can start from it until it validates.
+    expect(onValidatedReport).toHaveBeenLastCalledWith(null);
   });
 });

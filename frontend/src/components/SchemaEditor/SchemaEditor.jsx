@@ -2,9 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { yaml } from "@codemirror/lang-yaml";
 
-import { getDslCatalog, validateSchema } from "../../api/client.js";
-import { DEFAULT_SCHEMA } from "../../data/defaultSchema.js";
-import { TEMPLATES } from "../../data/templates/index.js";
+import { getDslCatalog, getSchemaTemplates, validateSchema } from "../../api/client.js";
+import SchemaInit from "../SchemaInit/SchemaInit.jsx";
 import { buildSchemaExtensions, insertSnippet, SNIPPETS } from "./schemaAssist.js";
 import { buildFix, applyFix } from "./quickFix.js";
 import { hasComments } from "./schemaModel.js";
@@ -17,7 +16,8 @@ import VisualSchemaEditor from "./VisualSchemaEditor.jsx";
 // this later without changing the result-panel contract.
 
 /**
- * Schema editing surface: a CodeMirror YAML editor, a Validate button, and a result panel
+ * Schema editing surface: two ways to get a starting schema (a template, or an LLM draft from a
+ * description), a CodeMirror/visual editor over the result, a Validate button, and a result panel
  * that renders the backend's structured response.
  *
  * @param {Object} props
@@ -29,11 +29,22 @@ import VisualSchemaEditor from "./VisualSchemaEditor.jsx";
  *   (or `null` on failure), so the run form can submit the same schema the user validated.
  */
 export default function SchemaEditor({ onValidatedReport, onValidatedContent }) {
-  const [content, setContent] = useState(DEFAULT_SCHEMA);
-  // The picked template, and the exact text it put in the editor. Comparing that text against
-  // `content` is the whole "unsaved changes" check — no dirty flag to keep in sync.
-  const [templateId, setTemplateId] = useState(TEMPLATES[0].id);
-  const [templateContent, setTemplateContent] = useState(DEFAULT_SCHEMA);
+  const [content, setContent] = useState("");
+  // The starting schemas come from GET /schema/templates — the same package data the backend
+  // feeds the drafting prompt, so the picker can't drift from what the server actually ships.
+  // Static per backend build: fetched once on mount and cached here, exactly like the DSL
+  // catalog. `null` = still loading; `[]` never happens on a healthy backend.
+  const [templates, setTemplates] = useState(null);
+  const [templatesError, setTemplatesError] = useState(null);
+  // The picked template (empty when the editor holds an AI draft or a hand-written schema), and
+  // the exact text that was last *loaded* into the editor. Comparing that text against `content`
+  // is the whole "unsaved changes" check — no dirty flag to keep in sync.
+  const [templateName, setTemplateName] = useState("");
+  const [loadedContent, setLoadedContent] = useState("");
+  // Provenance note for a schema the LLM drafted: success tone when it validated, warning tone
+  // when it ran out of attempts (expected for a small local model, not an error). Cleared on the
+  // next validation, which supersedes it.
+  const [draftNotice, setDraftNotice] = useState(null);
   // status: "idle" | "validating" | "success" | "error"
   const [status, setStatus] = useState("idle");
   const [report, setReport] = useState(null);
@@ -51,6 +62,9 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
   // heads-up that comments on/near a changed node may not survive the round-trip.
   const [commentNoticeShown, setCommentNoticeShown] = useState(false);
   const viewRef = useRef(null);
+  // Latest content, readable from the async template fetch without re-running its effect.
+  const contentRef = useRef(content);
+  contentRef.current = content;
 
   useEffect(() => {
     let cancelled = false;
@@ -66,10 +80,38 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    getSchemaTemplates()
+      .then((value) => {
+        if (cancelled) return;
+        setTemplates(value);
+        // The first template is the default schema on load — but only if the editor is still
+        // untouched, so a slow catalog can never overwrite something the user already typed
+        // (or a draft that landed first).
+        if (value.length > 0 && contentRef.current === "") {
+          setTemplateName(value[0].name);
+          setLoadedContent(value[0].content);
+          setContent(value[0].content);
+        }
+      })
+      .catch((err) => {
+        // The editor stays fully usable without templates: write a schema by hand, or draft one
+        // from a description. Say what failed rather than showing an empty picker.
+        if (!cancelled) setTemplatesError(err.message || "Could not load the templates.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const extensions = useMemo(() => [yaml(), ...buildSchemaExtensions(catalog)], [catalog]);
 
   async function runValidation(text) {
     setStatus("validating");
+    // A fresh validation supersedes the draft's provenance note — its "N issues remain" count
+    // is about to be replaced by the real result.
+    setDraftNotice(null);
     try {
       const result = await validateSchema(text);
       if (result.ok) {
@@ -108,22 +150,66 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     insertSnippet(viewRef.current, template);
   }
 
-  // Loading a template is the same state as a fresh paste: new text, nothing validated yet. The
-  // dependency graph is cleared too — the last report describes a schema no longer in the editor.
-  // Reloading the *current* template is the same operation, which is what "Reset changes" is.
-  function loadTemplate(id, confirmMessage) {
-    const template = TEMPLATES.find((entry) => entry.id === id);
-    if (!template || template.content === content) return;
-    // ponytail: native confirm(). A custom modal buys nothing until there is more to say here.
-    if (content !== templateContent && !window.confirm(confirmMessage)) return;
-    setTemplateId(template.id);
-    setTemplateContent(template.content);
-    setContent(template.content);
+  const isDirty = content !== loadedContent;
+
+  // Replacing the editor's text (template, AI draft, reset) is the same state as a fresh paste:
+  // new text, nothing validated yet. The dependency graph is cleared too — the last report
+  // describes a schema no longer in the editor.
+  function replaceContent(text) {
+    setContent(text);
+    setLoadedContent(text);
     setReport(null);
     setErrors([]);
     setStatus("idle");
     onValidatedReport?.(null);
     onValidatedContent?.(null);
+  }
+
+  function loadTemplate(name) {
+    const template = (templates ?? []).find((entry) => entry.name === name);
+    if (!template || template.content === content) return;
+    // ponytail: native confirm(). A custom modal buys nothing until there is more to say here.
+    if (isDirty && !window.confirm("Discard the current schema and load this template?")) return;
+    setTemplateName(template.name);
+    setDraftNotice(null);
+    replaceContent(template.content);
+  }
+
+  // "Reset changes" goes back to whatever was last loaded — the picked template, or the AI draft
+  // as it arrived. Never a hard-coded default: the baseline is the text the user actually got.
+  function resetChanges() {
+    if (!isDirty) return;
+    if (!window.confirm("Discard your changes and reload the schema you started from?")) return;
+    setContent(loadedContent);
+    setReport(null);
+    setErrors([]);
+    setStatus("idle");
+    onValidatedReport?.(null);
+    onValidatedContent?.(null);
+  }
+
+  // The drafting run always hands its final schema over, valid or not: an exhausted attempt
+  // budget is a normal outcome for a small local model, and the draft is still the best starting
+  // point available. When it did not validate, the backend's own errors are pushed straight into
+  // the result panel below, so the existing quick-fixes apply to exactly what the model couldn't
+  // resolve — no second error display.
+  function handleDrafted({ schema, valid, errors: draftErrors }) {
+    setTemplateName("");
+    replaceContent(schema);
+    if (valid) {
+      setDraftNotice({
+        tone: "success",
+        text: "AI-drafted from your description — review before running.",
+      });
+      return;
+    }
+    const count = draftErrors.length;
+    setDraftNotice({
+      tone: "warning",
+      text: `Draft generated, ${count} issue${count === 1 ? "" : "s"} remain — fix them below.`,
+    });
+    setErrors(draftErrors);
+    setStatus("error");
   }
 
   // A Visual edit re-emits the whole document. If it had comments and we haven't warned yet,
@@ -141,7 +227,7 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         <div>
           <h2 className="text-heading font-semibold text-ink-primary">Schema</h2>
           <p className="text-caption text-ink-tertiary">
-            Start from a template, or edit it into your own.
+            Start from a template or a description, then edit it into your own.
           </p>
         </div>
         <button
@@ -154,10 +240,24 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
         </button>
       </div>
 
-      <TemplatePicker
-        templateId={templateId}
-        onPick={(id) => loadTemplate(id, "Discard the current schema and load this template?")}
-      />
+      {/* Two ways to get a starting schema, grouped: pick one that exists, or describe one. */}
+      <div className="flex flex-col gap-2">
+        <TemplatePicker
+          templates={templates}
+          templateName={templateName}
+          error={templatesError}
+          onPick={loadTemplate}
+        />
+        <SchemaInit
+          onDrafted={handleDrafted}
+          confirmReplace={() =>
+            !isDirty ||
+            window.confirm("Generating replaces the schema in the editor. Discard your changes?")
+          }
+        />
+      </div>
+
+      {draftNotice && <DraftNotice notice={draftNotice} />}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ModeToggle mode={mode} onChange={setMode} />
@@ -185,7 +285,7 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
           content={content}
           catalog={catalog}
           onChange={handleVisualChange}
-          onResetTemplate={() => loadTemplate(templateId, "Discard your changes and reload this template?")}
+          onResetTemplate={resetChanges}
         />
       ) : (
         <div className="overflow-hidden rounded-lg border border-line">
@@ -218,7 +318,28 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
 // ponytail: a native <select>, not a chip row or a modal. It fits the six descriptions without
 // wrapping, is keyboard- and screen-reader-accessible for free, and stays a quick starting point
 // rather than a "new project" flow.
-function TemplatePicker({ templateId, onPick }) {
+//
+// `templates` is null while GET /schema/templates is in flight (skeleton) and stays null if it
+// fails (notice, no picker) — in which case the editor is still fully usable: write a schema by
+// hand, or draft one from a description.
+function TemplatePicker({ templates, templateName, error, onPick }) {
+  if (error) {
+    return (
+      <p className="rounded-md border-l-[3px] border-warning bg-warning-muted px-2.5 py-1.5 text-caption text-ink-secondary">
+        {error} Write a schema by hand, or generate one from a description below.
+      </p>
+    );
+  }
+
+  if (templates === null) {
+    return (
+      <div className="flex items-center gap-2" aria-hidden="true">
+        <div className="h-4 w-16 rounded bg-surface-raised" />
+        <div className="h-7 flex-1 rounded-md bg-surface-raised" />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-2">
       <label htmlFor="schema-template" className="text-caption text-ink-secondary">
@@ -226,17 +347,41 @@ function TemplatePicker({ templateId, onPick }) {
       </label>
       <select
         id="schema-template"
-        value={templateId}
+        value={templateName}
         onChange={(event) => onPick(event.target.value)}
         className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 py-1 text-caption text-ink-primary transition hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
       >
-        {TEMPLATES.map((template) => (
-          <option key={template.id} value={template.id}>
-            {template.label} — {template.description}
+        {/* Only present once the editor holds something that is not a template (an AI draft). */}
+        {templateName === "" && (
+          <option value="" disabled>
+            Custom schema — pick a template to replace it
+          </option>
+        )}
+        {templates.map((template) => (
+          <option key={template.name} value={template.name}>
+            {template.name}.yaml — {template.description}
           </option>
         ))}
       </select>
     </div>
+  );
+}
+
+// Where the schema in the editor came from, when it came from the model. Not an alarm: an
+// exhausted attempt budget is a normal outcome, so it reads as a warning-toned note, and the
+// errors themselves live in the result panel where the quick-fixes are.
+function DraftNotice({ notice }) {
+  const tone =
+    notice.tone === "success"
+      ? "border-success bg-success-muted text-success"
+      : "border-warning bg-warning-muted text-warning";
+  return (
+    <p
+      role="status"
+      className={`rounded-md border-l-[3px] px-3 py-2 text-caption font-medium ${tone}`}
+    >
+      {notice.text}
+    </p>
   );
 }
 

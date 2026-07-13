@@ -1,21 +1,18 @@
 import { useMemo, useState } from "react";
 
 import { createRun } from "../../api/client.js";
+import ProviderModelFields, {
+  DEFAULT_MODEL,
+  FieldError,
+  inputClass,
+} from "../common/ProviderModelFields.jsx";
 
 // The run-configuration form. It maps directly onto the backend's POST /runs body — the
 // same RunConfig the CLI and library express — so no interface grows behaviour the others
 // can't. It never touches provider credentials: those live server-side.
-
-const PROVIDERS = ["ollama", "openai", "anthropic", "gemini"];
-
-// Sensible starting model per provider, only as an editable default — the field is free
-// text so any model the server has configured works.
-const DEFAULT_MODEL = {
-  ollama: "llama3",
-  openai: "gpt-4o-mini",
-  anthropic: "claude-3-5-haiku",
-  gemini: "gemini-1.5-flash",
-};
+//
+// The provider/model pair is the shared control (also used by the schema-drafting panel), so
+// the two LLM-commissioning surfaces offer exactly the same providers and defaults.
 
 const DEFAULT_BATCH_SIZE = 50;
 
@@ -65,11 +62,11 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
   const hasErrors =
     Object.keys(rowErrors).length > 0 || seedError !== null || batchError !== null || modelError !== null;
 
-  function handleProviderChange(next) {
+  function handleProviderChange(next, defaultModel) {
     setProvider(next);
     // Track whether the user has customised the model; only auto-swap the default if not.
     if (!modelEdited) {
-      setModel(DEFAULT_MODEL[next] ?? "");
+      setModel(defaultModel);
     }
   }
 
@@ -161,43 +158,17 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
             ))}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="provider" className="text-body text-ink-secondary">
-                Provider
-              </label>
-              <select
-                id="provider"
-                value={provider}
-                onChange={(e) => handleProviderChange(e.target.value)}
-                className={inputClass(false)}
-              >
-                {PROVIDERS.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="model" className="text-body text-ink-secondary">
-                Model
-              </label>
-              <input
-                id="model"
-                type="text"
-                value={model}
-                onChange={(e) => {
-                  setModel(e.target.value);
-                  setModelEdited(true);
-                }}
-                aria-invalid={Boolean(modelError)}
-                className={inputClass(Boolean(modelError), "font-mono text-code")}
-              />
-            </div>
-          </div>
-          {modelError && <FieldError message={modelError} />}
+          <ProviderModelFields
+            idPrefix="run"
+            provider={provider}
+            model={model}
+            onProviderChange={handleProviderChange}
+            onModelChange={(value) => {
+              setModel(value);
+              setModelEdited(true);
+            }}
+            modelError={modelError}
+          />
 
           <div className="flex flex-col gap-1.5">
             <span id="output-format-label" className="text-body text-ink-secondary">
@@ -314,27 +285,6 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
       </form>
     </section>
   );
-}
-
-function FieldError({ entity, message }) {
-  return (
-    <p className="mt-1.5 border-l-[3px] border-error pl-2 text-caption text-error">
-      {entity && <span className="font-mono">{entity}: </span>}
-      {message}
-    </p>
-  );
-}
-
-function inputClass(hasError, extra = "") {
-  return [
-    "rounded-md border bg-surface-inset px-2.5 py-1.5 text-body text-ink-primary",
-    "placeholder:text-ink-tertiary",
-    "focus:outline focus:outline-2 focus:outline-offset-0 focus:outline-line-focus",
-    hasError ? "border-error" : "border-line",
-    extra,
-  ]
-    .filter(Boolean)
-    .join(" ");
 }
 
 function validateRows(rows, entityOrder) {

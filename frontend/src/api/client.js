@@ -98,6 +98,133 @@ export async function getDslCatalog() {
 }
 
 /**
+ * @typedef {Object} SchemaTemplate
+ * @property {string} name         Template id/stem (e.g. "iot_sensors").
+ * @property {string} description  One-line summary of the DSL features it demonstrates.
+ * @property {string} content      Raw YAML text, ready to drop into the editor as-is.
+ */
+
+/**
+ * Fetch the built-in schema templates (GET /schema/templates).
+ *
+ * Static per backend build (the same package data the drafting prompt uses as few-shot
+ * examples), so callers fetch it once and cache it — same contract as `getDslCatalog`.
+ * Rejects on network/other failure so the caller can keep the editor usable without it.
+ *
+ * @returns {Promise<SchemaTemplate[]>} Templates in catalog order; the first is the default.
+ */
+export async function getSchemaTemplates() {
+  const response = await fetch(`${BASE_URL}/schema/templates`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch schema templates (${response.status})`);
+  }
+  return response.json();
+}
+
+/**
+ * @typedef {Object} SchemaInitResult
+ * @property {boolean} valid          Whether the final draft passed validation.
+ * @property {string} schema          The final draft's YAML text (kept even when invalid).
+ * @property {number} attempts_used
+ * @property {SchemaError[]} errors   Remaining errors, in the loader's enriched shape.
+ *
+ * @typedef {Object} SchemaInitRun
+ * @property {string} id
+ * @property {"pending"|"running"|"completed"|"failed"|"cancelled"} status
+ * @property {string} description
+ * @property {{provider: string, model: string, temperature: number, max_attempts: number}} config
+ * @property {?SchemaInitResult} result  Null until terminal, and on a failed (crashed) run.
+ * @property {?string} error            Crash message on a failed run.
+ */
+
+/**
+ * Start a schema-drafting run (POST /schema/init).
+ *
+ * The body carries the natural-language description and the provider/model to draft with.
+ * There is deliberately no API-key field: credentials come from the server environment.
+ * A 422 (empty description, out-of-range attempts) rejects with the backend's message.
+ *
+ * @param {{description: string, provider?: string, model?: string, max_attempts?: number}} body
+ * @returns {Promise<SchemaInitRun>} The created init run (status "pending"/"running").
+ */
+export async function createSchemaInit(body) {
+  const response = await fetch(`${BASE_URL}/schema/init`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    const detail = data?.detail;
+    const message =
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail) && detail[0]?.msg
+          ? detail[0].msg
+          : `Failed to start schema drafting (${response.status})`;
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+/**
+ * Fetch a schema-drafting run's current state (GET /schema/init/{id}).
+ *
+ * The polling counterpart of the event stream: the same body the stream's terminal event
+ * describes, so the outcome is knowable without SSE.
+ *
+ * @param {string} id
+ * @returns {Promise<SchemaInitRun>}
+ */
+export async function getSchemaInit(id) {
+  const response = await fetch(`${BASE_URL}/schema/init/${encodeURIComponent(id)}`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch schema init run ${id} (${response.status})`);
+  }
+  return response.json();
+}
+
+/**
+ * Subscribe to a schema-drafting run's SSE stream (GET /schema/init/{id}/events).
+ *
+ * Same framing as `subscribeToRunEvents`, with `init_completed` as the terminal event.
+ * The backend retains and replays init events, so subscribing after the POST never misses
+ * an attempt and no client-side de-duplication is needed.
+ *
+ * @param {string} id
+ * @param {(event: Object) => void} onEvent
+ * @param {(error: Event) => void} [onError]
+ * @returns {() => void} Unsubscribe function that closes the stream.
+ */
+export function subscribeToSchemaInitEvents(id, onEvent, onError) {
+  const source = new EventSource(`${BASE_URL}/schema/init/${encodeURIComponent(id)}/events`);
+  let done = false;
+  source.onmessage = (message) => {
+    let event;
+    try {
+      event = JSON.parse(message.data);
+    } catch {
+      return; // ignore a malformed frame rather than tearing down the stream
+    }
+    onEvent(event);
+    if (event.event_type === "init_completed") {
+      done = true;
+      source.close();
+    }
+  };
+  source.onerror = (error) => {
+    // EventSource fires `error` on normal close too; only report an unexpected drop.
+    if (!done && source.readyState === EventSource.CLOSED) {
+      onError?.(error);
+    }
+  };
+  return () => {
+    done = true;
+    source.close();
+  };
+}
+
+/**
  * Start a run (POST /runs). Minimal stub — see the run-configuration task.
  * @param {Object} config  Body matching the backend CreateRunRequest shape.
  * @returns {Promise<Object>} The created run's initial state.
