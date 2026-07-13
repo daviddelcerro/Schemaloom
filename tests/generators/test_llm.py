@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from sdg.generators.llm import (
+    _FIELD_GENERATION_SYSTEM_PROMPT,
     FieldGenerationError,
     LiteLLMProvider,
     LLMGenerationConfig,
@@ -218,6 +219,67 @@ def test_litellm_provider_parses_dict_response() -> None:
     result = asyncio.run(provider.generate("hi", model="m"))
 
     assert result == "dict text"
+
+
+# ---------------------------------------------------------------------------
+# System prompt
+# ---------------------------------------------------------------------------
+
+
+def test_litellm_provider_prepends_system_message_when_given() -> None:
+    recorded: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        recorded.update(kwargs)
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    provider = LiteLLMProvider(acompletion=fake_acompletion)
+    asyncio.run(provider.generate("Write a bio.", model="m", system="Be terse."))
+
+    assert recorded["messages"] == [
+        {"role": "system", "content": "Be terse."},
+        {"role": "user", "content": "Write a bio."},
+    ]
+
+
+def test_litellm_provider_omits_system_message_by_default() -> None:
+    """No ``system`` argument means no system message: the interface stays generic."""
+    recorded: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        recorded.update(kwargs)
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    provider = LiteLLMProvider(acompletion=fake_acompletion)
+    asyncio.run(provider.generate("Write a bio.", model="m"))
+
+    assert recorded["messages"] == [{"role": "user", "content": "Write a bio."}]
+    assert all(message["role"] != "system" for message in recorded["messages"])
+
+
+def test_bulk_generation_sends_the_field_generation_system_prompt() -> None:
+    schema = load_schema_from_dict(_ordered_llm_schema(count=2))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = EchoProvider()
+
+    asyncio.run(SemanticGenerator(schema, _config(), provider).generate_all(structural))
+
+    assert provider.calls  # 2 rows x 2 llm fields
+    assert all(call["system"] == _FIELD_GENERATION_SYSTEM_PROMPT for call in provider.calls)
+
+
+def test_regeneration_sends_the_field_generation_system_prompt() -> None:
+    """The curation retry path shares the call site, so it gets the framing too."""
+    schema = load_schema_from_dict(_ordered_llm_schema(count=1))
+    structural = StructuralGenerator(schema).generate_all()
+    row = structural["person"][0]
+    provider = EchoProvider()
+    gen = SemanticGenerator(schema, _config(), provider)
+
+    asyncio.run(gen.regenerate_field("person", row, "bio", {}, rejected_values=["old bio"]))
+
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["system"] == _FIELD_GENERATION_SYSTEM_PROMPT
 
 
 # ---------------------------------------------------------------------------

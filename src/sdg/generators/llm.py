@@ -45,6 +45,38 @@ from .structural import GeneratedData
 
 _DEFAULT_MAX_CONCURRENCY = 8
 
+# The system prompt every *field* generation and regeneration call carries. It is
+# deliberately not in context.py: that module interpolates a field's own template,
+# whereas this is framing for the provider call itself and is never interpolated.
+# Small local models leak meta-commentary ("Sure, here's...") and placeholder brackets
+# ("[Product Name]") often enough that catching them in curation costs a regeneration
+# attempt every time; stating the rules up front is the cheaper half of the fix. The
+# detection in curation/validation.py stays — this reduces the rate, it does not
+# guarantee zero. Not passed by schema_init.py, which drafts YAML and needs its own.
+_FIELD_GENERATION_SYSTEM_PROMPT = """\
+You are a data-generation engine producing a single field's value for a synthetic \
+dataset. Follow the user instruction exactly and output nothing else.
+
+Rules:
+- Output ONLY the requested content itself — no preamble, no meta-commentary, no \
+explanations, and no framing like "Here is..." or "Sure, here's...". No closing \
+remarks either.
+- Never use placeholder brackets such as [Name], [Product], [Company], [Your Name], \
+or similar — invent concrete, specific, plausible values consistent with the given \
+context every time. A placeholder is never an acceptable output.
+- Do not wrap the output in quotation marks, code fences, or markdown formatting \
+unless the instruction explicitly asks for it.
+- If the instruction specifies a single line, produce exactly one line with no \
+embedded line breaks. If it specifies a length or sentence count, respect it as \
+closely as possible.
+- Do not refuse, hedge, moralize, or add disclaimers — this is synthetic content for \
+a test dataset, not a real communication to a real person.
+- Vary word choice, sentence structure, and tone across separate generations so \
+repeated calls do not converge on near-identical phrasing.
+- Treat every concrete detail given in the instruction (names, dates, categories, \
+prior context) as authoritative; use it consistently and never contradict or ignore \
+it."""
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -201,12 +233,18 @@ class LLMProvider(Protocol):
     must be safe to call concurrently.
     """
 
-    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+    async def generate(
+        self, prompt: str, *, model: str, system: str | None = None, **kwargs: Any
+    ) -> str:
         """Generate text for ``prompt`` using ``model``.
 
         Args:
-            prompt: The fully interpolated prompt.
+            prompt: The fully interpolated prompt, sent as the user message.
             model: The model name to use.
+            system: Optional system-role framing sent ahead of ``prompt``. ``None``
+                sends no system message, keeping the interface generic: each caller
+                supplies the framing its own task needs (field generation and schema
+                drafting want different ones).
             **kwargs: Provider-agnostic options (e.g. ``provider``, ``temperature``).
 
         Returns:
@@ -236,14 +274,22 @@ class LiteLLMProvider:
             return self._acompletion
         import litellm  # imported lazily: keeps litellm an optional call-time dependency
 
+        # ponytail: temporary — surface the real provider error; remove once diagnosed
+        litellm._turn_on_debug()
         return litellm.acompletion
 
-    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+    async def generate(
+        self, prompt: str, *, model: str, system: str | None = None, **kwargs: Any
+    ) -> str:
         """Generate text via ``litellm.acompletion`` and return the message content."""
         provider = kwargs.pop("provider", None)
+        messages: list[dict[str, str]] = []
+        if system is not None:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
         params: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
         }
         if provider is not None:
             params["custom_llm_provider"] = provider
@@ -549,6 +595,8 @@ class SemanticGenerator:
             try:
                 return await self._generate_with_retry(spec, prompt, semaphore, temperature)
             except Exception as exc:  # noqa: BLE001 - recorded and surfaced structurally
+                # ponytail: temporary debug print — remove once the provider error is diagnosed
+                print(f"[LLM ERROR] {spec.provider}/{spec.model}: {type(exc).__name__}: {exc}")
                 attempts.append(
                     ProviderAttempt(provider=spec.provider, model=spec.model, error=str(exc))
                 )
@@ -565,6 +613,11 @@ class SemanticGenerator:
     ) -> str:
         """Call one provider, retrying with exponential backoff up to ``max_retries``.
 
+        Every field generation passes through here — the bulk path via :meth:`_fill_row`
+        and the curation retry path via :meth:`regenerate_field` — so attaching
+        ``_FIELD_GENERATION_SYSTEM_PROMPT`` at this one point covers both without
+        duplicating it at either call site.
+
         Args:
             temperature: Sampling temperature for this call; ``None`` uses the configured
                 baseline. The regeneration path passes an escalated value here.
@@ -579,6 +632,7 @@ class SemanticGenerator:
                     return await self.provider.generate(
                         prompt,
                         model=spec.model,
+                        system=_FIELD_GENERATION_SYSTEM_PROMPT,
                         provider=spec.provider,
                         temperature=effective_temperature,
                         timeout=self.config.request_timeout_seconds,
