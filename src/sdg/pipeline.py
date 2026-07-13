@@ -42,6 +42,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from ._events import ProgressEmitter, ProgressEvent
+from ._events import noop_emitter as _noop_emitter
 from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
 from .curation.dedup import EmbeddingModel, SemanticDeduplicator
 from .curation.diversity import DiversityAnalyzer, DiversityMetrics
@@ -80,40 +82,15 @@ _CHECK_CONSISTENCY = "consistency"
 
 # Progress event types the pipeline emits. These are plain strings (not an enum) to keep
 # this module framework-agnostic and free of any dependency on the run-lifecycle layer;
-# ``runs.py`` maps them onto its own typed ``RunEvent`` vocabulary.
+# ``runs.py`` maps them onto its own typed ``RunEvent`` vocabulary. The event/emitter types
+# themselves live in ``sdg._events``, shared with the other long-running job (schema init),
+# and are re-exported here so ``from sdg.pipeline import ProgressEvent`` keeps working.
 EVENT_BATCH_PROGRESS = "batch_progress"
 EVENT_ROW_CURATED = "row_curated"
 EVENT_ROW_GENERATED = "row_generated"
 
-
-@dataclass(frozen=True)
-class ProgressEvent:
-    """A single, framework-agnostic progress signal emitted during generation.
-
-    The pipeline reports progress additively through an emitter callback *and* the
-    existing module logging — neither replaces the other. Consumers (the run-lifecycle
-    layer, and through it the API/UI) translate these into their own event types.
-
-    Attributes:
-        event_type: One of :data:`EVENT_BATCH_PROGRESS` or :data:`EVENT_ROW_CURATED`.
-        payload: JSON-serialisable details for the event (see the emit sites for the
-            exact keys per type).
-    """
-
-    event_type: str
-    payload: dict[str, Any]
-
-
-# An emitter consumes progress events; the default discards them so the CLI/library path
-# is completely unaffected.
-ProgressEmitter = Callable[[ProgressEvent], None]
-
 # A cancellation probe, checked between batches. The default never cancels.
 CancelCheck = Callable[[], bool]
-
-
-def _noop_emitter(event: ProgressEvent) -> None:
-    """Default progress emitter: discards every event."""
 
 
 def _never_cancel() -> bool:

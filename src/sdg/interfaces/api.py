@@ -19,6 +19,12 @@ Endpoints:
 - ``GET /runs/{id}/files/{filename}`` — download one output file of the run.
 - ``GET /schema/dsl`` — a catalog of the schema DSL (fields per discriminator tag),
   introspected from the real ``schema.models`` definitions so it can never drift.
+- ``GET /schema/templates`` — the built-in starting-point schemas (name, description, YAML).
+- ``POST /schema/init`` — start an async run that drafts a schema from a natural-language
+  description, self-correcting against the validator; returns the init run (``201``).
+- ``GET /schema/init/{id}`` — an init run's current state (polling always works).
+- ``GET /schema/init/{id}/events`` — SSE stream of the drafting attempts, terminated by a
+  final ``init_completed`` event.
 
 Secrets: the request body **never** accepts a provider API key, and no key is ever placed
 in a response, error, or log. Provider credentials come from the server environment only
@@ -31,10 +37,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from datetime import datetime
-from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, Optional, Union, get_args, get_origin
+from typing import Any, Optional, Union
 
 import yaml
 from fastapi import FastAPI, HTTPException
@@ -42,9 +46,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..init_runs import InitRunManager, init_run_to_dict
 from ..runs import RunConfig, RunManager, run_to_dict
+from ..schema.dsl import dsl_catalog
 from ..schema.loader import Schema, SchemaValidationError, load_schema_from_dict
-from ..schema.models import FakerField, FieldDef
+from ..schema.templates import list_templates
+from ..schema_init import SchemaInitConfig
 from .cli import OutputFormat, Provider
 
 app = FastAPI(
@@ -67,6 +74,10 @@ app.add_middleware(
 # Runs live in memory for the lifetime of this process (see sdg.runs for the persistence
 # non-goal). One manager backs every request.
 manager = RunManager()
+
+# Schema-drafting runs have their own lifecycle and their own manager (see sdg.init_runs for
+# why they are not shoehorned into RunManager). Same persistence non-goal.
+init_manager = InitRunManager()
 
 
 class CreateRunRequest(BaseModel):
@@ -201,116 +212,8 @@ async def validate_schema(request: ValidateSchemaRequest) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# DSL catalog (introspected from the real schema models, never transcribed)
+# Schema DSL catalog and templates
 # ---------------------------------------------------------------------------
-
-# Simple, wire-friendly names for the Python types the DSL field models use. bool is
-# checked before int would matter because lookup is by exact type, so ``bool`` maps to
-# "boolean" rather than being mistaken for an integer.
-_TYPE_NAMES: dict[type, str] = {
-    str: "string",
-    bool: "boolean",
-    int: "integer",
-    float: "float",
-    datetime: "datetime",
-}
-
-# The only relation constraint grammar the schema loader accepts today. Surfaced here so
-# the frontend has a single source of truth for this fact (see Constraint in schema.models).
-_CONSTRAINT_GRAMMAR: dict[str, Any] = {
-    "supported": ["!= <relation_name>"],
-    "note": (
-        "Relation constraints support only inequality against a sibling relation of the "
-        "same entity, written '!= <relation_name>' (e.g. '!= sender')."
-    ),
-}
-
-
-def _render_type(annotation: Any) -> str:
-    """Render a pydantic field annotation as a simple, wire-friendly type name.
-
-    ``Optional[X]`` is unwrapped to ``X``; ``Literal[...]`` reports the type of its
-    members (the DSL literals are all strings, so they render as ``"string"``); any
-    ``list[...]`` renders as ``"list"``. Unknown types fall back to their lowercased
-    class name so the catalog degrades gracefully rather than crashing.
-
-    Args:
-        annotation: The ``FieldInfo.annotation`` of a schema field.
-
-    Returns:
-        A short type name such as ``"string"``, ``"integer"``, ``"list"``, etc.
-    """
-    origin = get_origin(annotation)
-    if origin is Union:
-        members = [arg for arg in get_args(annotation) if arg is not type(None)]
-        if len(members) == 1:
-            return _render_type(members[0])
-        return "union"
-    if origin is Literal:
-        values = get_args(annotation)
-        return _render_type(type(values[0])) if values else "string"
-    if origin is list:
-        return "list"
-    if isinstance(annotation, type):
-        if annotation in _TYPE_NAMES:
-            return _TYPE_NAMES[annotation]
-        return annotation.__name__.lower()
-    return str(annotation)
-
-
-def _iter_tagged_members(field_def: Any) -> Any:
-    """Yield ``(tag, model)`` pairs from the ``FieldDef`` discriminated union.
-
-    Walks the ``Annotated[Union[Annotated[Model, Tag(...)], ...], Discriminator]``
-    structure declared in :mod:`sdg.schema.models`, so the catalog is derived from the
-    real union membership: adding, removing, or renaming a tagged field model changes
-    this output automatically.
-
-    Args:
-        field_def: The ``FieldDef`` annotated union type.
-
-    Yields:
-        Tuples of the discriminator tag string and the pydantic model bound to it.
-    """
-    union_type, _discriminator = get_args(field_def)
-    for member in get_args(union_type):
-        model, *metadata = get_args(member)
-        tag = next(meta.tag for meta in metadata if hasattr(meta, "tag"))
-        yield tag, model
-
-
-@lru_cache(maxsize=1)
-def _dsl_catalog() -> dict[str, Any]:
-    """Build the DSL catalog once by introspecting the real schema field models.
-
-    The payload is static per backend build (it depends only on the model definitions,
-    never on request state), so it is computed a single time and memoised.
-
-    Returns:
-        A JSON-serialisable catalog: per discriminator tag, its ordered field list; plus
-        the relation-constraint grammar note.
-    """
-    tags: dict[str, Any] = {}
-    for tag, model in _iter_tagged_members(FieldDef):
-        fields: list[dict[str, Any]] = []
-        for name, info in model.model_fields.items():
-            entry: dict[str, Any] = {
-                # The alias is the key a user writes in the DSL (e.g. ``from`` for
-                # DerivedRule.from_fields); fall back to the field name otherwise.
-                "name": info.alias or name,
-                "type": _render_type(info.annotation),
-                "required": info.is_required(),
-                # None where phase 1 has not yet added a Field(description=...) — emitted
-                # as null, never fabricated.
-                "description": info.description,
-            }
-            if model is FakerField and name == "provider":
-                # Provider values are not enumerated here: pulling the live Faker provider
-                # list is deferred to separate future work. Flag it as an open string.
-                entry["closed_list"] = False
-            fields.append(entry)
-        tags[tag] = {"fields": fields}
-    return {"tags": tags, "constraint_grammar": _CONSTRAINT_GRAMMAR}
 
 
 @app.get("/schema/dsl")
@@ -322,8 +225,97 @@ async def get_dsl_catalog() -> dict[str, Any]:
     model's fields with their rendered type, whether they are required, and their
     description (``null`` where none is declared yet). Also includes the supported
     relation-constraint grammar. The payload is static per backend build and memoised.
+
+    The introspection lives in :mod:`sdg.schema.dsl` (not here) because the schema-drafting
+    prompt consumes the very same catalog; this endpoint is a pass-through.
     """
-    return _dsl_catalog()
+    return dsl_catalog()
+
+
+@app.get("/schema/templates")
+async def get_schema_templates() -> list[dict[str, Any]]:
+    """Return the built-in schema templates: ``name``, ``description``, and YAML ``content``.
+
+    A pass-through to :func:`sdg.schema.templates.list_templates`, which reads the shipped
+    template files once and memoises them. Templates are starting points, not grammar — the
+    grammar is ``GET /schema/dsl``.
+    """
+    return list_templates()
+
+
+# ---------------------------------------------------------------------------
+# Schema init: draft a schema from a natural-language description
+# ---------------------------------------------------------------------------
+
+
+class InitSchemaRequest(BaseModel):
+    """Body for ``POST /schema/init``.
+
+    Like :class:`CreateRunRequest`, there is deliberately **no API-key field**: provider
+    credentials come from the server environment only.
+
+    Attributes:
+        description: The natural-language description of the dataset to draft a schema for.
+        provider: LLM provider name (the same shared provider enum runs use).
+        model: Model name within the provider.
+        max_attempts: How many drafts the self-correction loop may produce, counting the
+            first. Bounded so a request cannot commission an unbounded number of LLM calls.
+    """
+
+    description: str = Field(min_length=1)
+    provider: Provider = Provider.OLLAMA
+    model: str = "llama3"
+    max_attempts: int = Field(default=3, ge=1, le=10)
+
+
+@app.post("/schema/init", status_code=201)
+async def create_schema_init(request: InitSchemaRequest) -> dict[str, Any]:
+    """Start a schema-drafting run and return its initial state (``201``).
+
+    The run drafts a schema from ``description``, validating each draft and re-prompting the
+    model with its own errors until the schema validates or the attempt budget is exhausted.
+    Progress is observable at ``GET /schema/init/{id}/events``; the outcome at
+    ``GET /schema/init/{id}``.
+    """
+    config = SchemaInitConfig(
+        provider=request.provider.value,
+        model=request.model,
+        max_attempts=request.max_attempts,
+    )
+    run = init_manager.start(request.description, config)
+    return init_run_to_dict(run)
+
+
+@app.get("/schema/init/{init_id}")
+async def get_schema_init(init_id: str) -> dict[str, Any]:
+    """Return one init run's current state, or ``404`` if unknown.
+
+    A run that exhausted its attempts is ``completed`` with ``result.valid == false``, and
+    still carries its last draft and that draft's errors — it is not a ``failed`` run.
+    """
+    run = init_manager.get(init_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"unknown schema init run: {init_id}")
+    return init_run_to_dict(run)
+
+
+@app.get("/schema/init/{init_id}/events")
+async def stream_schema_init_events(init_id: str) -> StreamingResponse:
+    """Stream an init run's progress as Server-Sent Events.
+
+    Same framing as ``GET /runs/{id}/events``: each event is emitted as ``data: <json>\\n\\n``.
+    The stream ends after the terminal ``init_completed`` event, which carries the final
+    draft. Returns ``404`` if the init run is unknown.
+    """
+    if init_manager.get(init_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown schema init run: {init_id}")
+
+    async def event_stream() -> Any:
+        async for event in init_manager.subscribe(init_id):
+            # default=str keeps serialisation robust to any non-JSON-native field value.
+            yield f"data: {json.dumps(event.to_dict(), default=str)}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 def _resolve_schema_path(request: CreateRunRequest) -> str:

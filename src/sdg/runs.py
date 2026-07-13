@@ -15,8 +15,8 @@ Design in brief:
   the async semantic layer with its own :func:`asyncio.run`), so it runs in a worker
   thread via :func:`asyncio.to_thread`; the managing coroutine owns all lifecycle state
   transitions on the event loop.
-- Progress is fanned out through a single per-run :class:`_EventBus` that feeds one
-  :class:`asyncio.Queue` **per subscriber**. Subscribers never steal each other's events;
+- Progress is fanned out through a single per-run :class:`~sdg._events.EventBus` that feeds
+  one :class:`asyncio.Queue` **per subscriber**. Subscribers never steal each other's events;
   each :meth:`RunManager.subscribe` call gets the full stream from its point of
   subscription, terminated by a final :data:`RunEventType.RUN_COMPLETED` event.
 - Cancellation is graceful: it sets a flag the pipeline polls between batches, so the
@@ -41,6 +41,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from ._events import EventBus
 from .generators.llm import LLMGenerationConfig
 from .pipeline import GenerationSummary, ProgressEvent, generate_dataset
 
@@ -174,39 +175,6 @@ class Run:
     error: Optional[str] = None
 
 
-class _EventBus:
-    """Fans one run's events out to every subscriber, without cross-talk.
-
-    A single bus per run feeds an independent :class:`asyncio.Queue` per subscriber, so
-    concurrent subscribers each receive the full stream. All queue mutation happens on the
-    owning event loop; :meth:`publish_threadsafe` bridges from the pipeline worker thread.
-    """
-
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Bind the bus to the event loop its queues live on."""
-        self._loop = loop
-        self._subscribers: set[asyncio.Queue[RunEvent]] = set()
-
-    def subscribe(self) -> asyncio.Queue[RunEvent]:
-        """Register and return a fresh per-subscriber queue."""
-        queue: asyncio.Queue[RunEvent] = asyncio.Queue()
-        self._subscribers.add(queue)
-        return queue
-
-    def unsubscribe(self, queue: asyncio.Queue[RunEvent]) -> None:
-        """Drop a subscriber's queue (idempotent)."""
-        self._subscribers.discard(queue)
-
-    def publish(self, event: RunEvent) -> None:
-        """Deliver ``event`` to every current subscriber. Must run on the owning loop."""
-        for queue in list(self._subscribers):
-            queue.put_nowait(event)
-
-    def publish_threadsafe(self, event: RunEvent) -> None:
-        """Deliver ``event`` from any thread by scheduling it onto the owning loop."""
-        self._loop.call_soon_threadsafe(self.publish, event)
-
-
 class RunManager:
     """In-memory registry and scheduler for runs.
 
@@ -241,7 +209,7 @@ class RunManager:
             else Path(tempfile.gettempdir()) / "sdg-runs"
         )
         self._runs: dict[str, Run] = {}
-        self._buses: dict[str, _EventBus] = {}
+        self._buses: dict[str, EventBus[RunEvent]] = {}
         self._cancels: dict[str, threading.Event] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
@@ -281,7 +249,7 @@ class RunManager:
             created_at=_now(),
         )
         self._runs[run_id] = run
-        self._buses[run_id] = _EventBus(loop)
+        self._buses[run_id] = EventBus(loop)
         self._cancels[run_id] = threading.Event()
         self._tasks[run_id] = loop.create_task(self._execute(run))
         return run
