@@ -1,0 +1,80 @@
+name: social_reviews
+seed: 13
+entities:
+  users:
+    count: 15
+    fields:
+      user_id:
+        generation_type: faker
+        provider: uuid4
+      username:
+        generation_type: faker
+        provider: user_name
+      joined_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2023-01-01T00:00:00
+        end: 2025-01-01T00:00:00
+
+  posts:
+    count: 20
+    relations:
+      author:
+        entity: users
+    fields:
+      post_id:
+        generation_type: faker
+        provider: uuid4
+      topic:
+        generation_type: rule
+        rule: categorical
+        choices: [technology, travel, food, fitness, music]
+        weights: [0.2, 0.2, 0.2, 0.2, 0.2]
+      content:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a short, casual social media post (2-4 sentences) from the
+          perspective of @{author.username} about {topic}. Include a personal
+          opinion or experience. Vary sentence structure, vocabulary, and tone
+          (excited, skeptical, matter-of-fact) across different posts.
+        context:
+          - relation: author
+            field: username
+            consistency_anchor: true
+          - topic
+      posted_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59
+
+  comments:
+    count: 60
+    relations:
+      post:
+        entity: posts
+      commenter:
+        entity: users
+    fields:
+      comment_id:
+        generation_type: faker
+        provider: uuid4
+      text:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a short comment (1-2 sentences) from @{commenter.username}
+          responding to a post about {post.topic}. Vary the stance across
+          comments — agreement, disagreement, a follow-up question, or a
+          personal anecdote — so comments don't converge on the same reaction.
+        context:
+          - post.topic
+          - relation: commenter
+            field: username
+            consistency_anchor: true
+      commented_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59

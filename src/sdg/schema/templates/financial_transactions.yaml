@@ -1,0 +1,62 @@
+name: financial_transactions
+seed: 99
+entities:
+  accounts:
+    count: 20
+    fields:
+      account_id:
+        generation_type: faker
+        provider: uuid4
+      holder_name:
+        generation_type: faker
+        provider: name
+      account_type:
+        generation_type: rule
+        rule: categorical
+        choices: [checking, savings, credit]
+        weights: [0.5, 0.3, 0.2]
+      opened_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2020-01-01T00:00:00
+        end: 2025-01-01T00:00:00
+
+  transactions:
+    count: 100
+    relations:
+      account:
+        entity: accounts
+    fields:
+      transaction_id:
+        generation_type: faker
+        provider: uuid4
+      amount:
+        generation_type: rule
+        rule: normal
+        mean: 120.0
+        std: 80.0
+      transaction_type:
+        generation_type: rule
+        rule: categorical
+        choices: [purchase, transfer, withdrawal, deposit]
+        weights: [0.5, 0.2, 0.2, 0.1]
+      is_flagged:
+        generation_type: rule
+        rule: categorical
+        choices: [true, false]
+        weights: [0.05, 0.95]
+      occurred_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59
+        weekday_bias: [1.0, 1.0, 1.0, 1.0, 1.2, 0.6, 0.4]
+      memo:
+        generation_type: llm
+        single_line: true
+        prompt: >
+          Write a short, single-line memo (max 8 words) describing a
+          {transaction_type} transaction. No greeting, no explanation — just
+          the memo text as it would appear on a bank statement.
+        context:
+          - transaction_type

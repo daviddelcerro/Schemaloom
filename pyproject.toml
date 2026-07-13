@@ -39,6 +39,9 @@ dev = [
 sdg = "sdg.interfaces.cli:app"
 
 [tool.hatch.build.targets.wheel]
+# Hatchling ships every file found under the package directory, not just ``.py`` — so the
+# schema templates (``src/sdg/schema/templates/*.yaml``) travel into the wheel as package data
+# with no extra include rule. Keep it that way: ``sdg.schema.templates`` reads them at runtime.
 packages = ["src/sdg"]
 
 [tool.ruff]

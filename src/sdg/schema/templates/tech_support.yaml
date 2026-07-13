@@ -1,0 +1,79 @@
+name: tech_support
+seed: 21
+entities:
+  agents:
+    count: 5
+    fields:
+      agent_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      team:
+        generation_type: rule
+        rule: categorical
+        choices: [billing, technical, account]
+        weights: [0.34, 0.33, 0.33]
+
+  customers:
+    count: 20
+    fields:
+      customer_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+
+  tickets:
+    count: 50
+    relations:
+      agent:
+        entity: agents
+      customer:
+        entity: customers
+    fields:
+      ticket_id:
+        generation_type: faker
+        provider: uuid4
+      priority:
+        generation_type: rule
+        rule: categorical
+        choices: [low, medium, high, urgent]
+        weights: [0.4, 0.35, 0.2, 0.05]
+      category:
+        generation_type: rule
+        rule: categorical
+        choices: [billing, bug, feature_request, account_access]
+        weights: [0.3, 0.3, 0.2, 0.2]
+      subject:
+        generation_type: llm
+        single_line: true
+        prompt: >
+          Write a short, single-line support ticket subject line for a
+          {category} issue with {priority} priority. No greeting, no
+          signature — just the subject line, as a customer would type it.
+        context:
+          - category
+          - priority
+      description:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a 2-3 sentence support ticket description as if written by
+          the customer {customer.full_name}, describing a {category} issue.
+          First person, casual tone, no greeting or signature.
+        context:
+          - relation: customer
+            field: full_name
+            consistency_anchor: true
+          - category
+      created_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59

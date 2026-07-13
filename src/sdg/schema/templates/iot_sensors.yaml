@@ -1,0 +1,44 @@
+name: iot_sensors
+seed: 7
+entities:
+  devices:
+    count: 10
+    fields:
+      device_id:
+        generation_type: faker
+        provider: uuid4
+      device_type:
+        generation_type: rule
+        rule: categorical
+        choices: [temperature, humidity, pressure, motion]
+        weights: [0.4, 0.3, 0.2, 0.1]
+      location:
+        generation_type: faker
+        provider: city
+
+  readings:
+    count: 500
+    relations:
+      device:
+        entity: devices
+    fields:
+      reading_id:
+        generation_type: faker
+        provider: uuid4
+      value:
+        generation_type: rule
+        rule: normal
+        mean: 22.5
+        std: 3.0
+      battery_level:
+        generation_type: rule
+        rule: uniform
+        low: 0
+        high: 100
+        dtype: int
+      recorded_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-06-01T00:00:00
+        end: 2025-06-07T23:59:59
+        hours_peak: [8, 9, 10, 17, 18, 19]

@@ -1,0 +1,88 @@
+name: ecommerce_orders
+seed: 42
+entities:
+  customers:
+    count: 20
+    fields:
+      customer_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+      country:
+        generation_type: faker
+        provider: country
+      signup_date:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2024-01-01T00:00:00
+        end: 2025-06-30T23:59:59
+        weekday_bias: [1.0, 1.0, 1.0, 1.0, 1.0, 0.6, 0.6]
+
+  products:
+    count: 15
+    fields:
+      product_id:
+        generation_type: faker
+        provider: uuid4
+      name:
+        generation_type: faker
+        provider: catch_phrase
+      category:
+        generation_type: rule
+        rule: categorical
+        choices: [electronics, home, clothing, sports, books]
+        weights: [0.3, 0.25, 0.2, 0.15, 0.1]
+      price:
+        generation_type: rule
+        rule: uniform
+        low: 5.0
+        high: 499.99
+
+  orders:
+    count: 40
+    relations:
+      customer:
+        entity: customers
+      product:
+        entity: products
+    fields:
+      order_id:
+        generation_type: faker
+        provider: uuid4
+      quantity:
+        generation_type: rule
+        rule: uniform
+        low: 1
+        high: 5
+        dtype: int
+      status:
+        generation_type: rule
+        rule: categorical
+        choices: [pending, shipped, delivered, cancelled]
+        weights: [0.15, 0.25, 0.55, 0.05]
+      order_date:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59
+        weekday_bias: [0.8, 0.8, 0.8, 0.8, 1.0, 1.4, 1.2]
+        hours_peak: [10, 11, 12, 19, 20, 21]
+      review:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a short, realistic customer review (2-3 sentences) for the product
+          "{product.name}" (category: {product.category}), for an order of
+          {quantity} unit(s). Vary tone and focus between reviews — some should
+          be enthusiastic, some lukewarm, some focused on shipping or price.
+        context:
+          - relation: product
+            field: name
+            consistency_anchor: true
+          - product.category
+          - quantity
