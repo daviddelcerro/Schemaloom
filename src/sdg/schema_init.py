@@ -20,9 +20,9 @@ The loop, per attempt (up to :attr:`SchemaInitConfig.max_attempts`):
    structured error shape as a validation failure, and it costs an attempt.
 4. If invalid, the next attempt's prompt carries the previous draft **and** its structured
    errors as an explicit, imperative instruction to fix exactly those problems. Passive
-   context does not reliably change model output; the project already learned this for date
-   anchoring in generated text (see ``docs/decisions.md``), and the same principle applies
-   to correcting a schema draft.
+   context does not reliably change model output; the project already learned this when
+   regenerating rejected fields (see the 2026-07-08 entry in ``docs/decisions.md``), and the
+   same principle applies one level up, to correcting a whole schema draft.
 
 A draft is never silently discarded: when every attempt is exhausted, :func:`draft_schema`
 still returns the last draft together with its errors (``valid=False``) rather than raising
