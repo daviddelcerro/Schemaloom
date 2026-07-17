@@ -340,7 +340,7 @@ function ExpandableValue({ text }) {
       <span className="whitespace-pre-wrap break-words">
         {expanded ? str : `${str.slice(0, MAX_CELL_CHARS)}…`}
       </span>{" "}
-      <span className="font-mono text-caption text-accent">{expanded ? "less" : "more"}</span>
+      <span className="font-mono text-caption text-accent-light">{expanded ? "less" : "more"}</span>
     </button>
   );
 }

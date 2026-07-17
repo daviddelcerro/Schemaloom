@@ -30,12 +30,12 @@ describe("DependencyGraph", () => {
     render(<DependencyGraph report={null} />);
     expect(screen.getByText(/validate a schema/i)).toBeInTheDocument();
     // No entity graph before a successful validation.
-    expect(screen.queryByRole("img", { name: /entity dependency graph/i })).toBeNull();
+    expect(screen.queryByRole("list", { name: /entity generation order/i })).toBeNull();
   });
 
-  it("renders an entity box per entity from the order data", () => {
+  it("renders an entity node per entity from the order data", () => {
     render(<DependencyGraph report={REPORT} />);
-    expect(screen.getByRole("img", { name: /entity dependency graph/i })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: /entity generation order/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /entity person/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /entity email_message/i })).toBeInTheDocument();
   });
@@ -44,13 +44,11 @@ describe("DependencyGraph", () => {
     render(<DependencyGraph report={REPORT} />);
 
     // Field graph not shown until an entity is selected.
-    expect(screen.queryByRole("img", { name: /field dependency graph/i })).toBeNull();
+    expect(screen.queryByRole("list", { name: /fields of person/i })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /entity person/i }));
 
-    expect(
-      screen.getByRole("img", { name: /field dependency graph/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: /fields of person/i })).toBeInTheDocument();
     expect(screen.getByText("full_name")).toBeInTheDocument();
     expect(screen.getByText("email")).toBeInTheDocument();
   });

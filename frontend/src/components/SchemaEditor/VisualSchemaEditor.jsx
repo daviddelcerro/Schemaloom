@@ -66,7 +66,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onReset
     return (
       <div
         data-testid="visual-editor"
-        className="dot-grid rounded-lg border border-line bg-surface-inset px-4 py-6"
+        className="rounded-lg border border-line bg-surface px-4 py-6"
       >
         <p className="text-body font-medium text-warning">YAML has errors — fix them to edit visually.</p>
         <p className="mt-1 text-caption text-ink-secondary">
@@ -81,7 +81,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onReset
     return (
       <div
         data-testid="visual-editor"
-        className="dot-grid rounded-lg border border-line bg-surface-inset px-4 py-6"
+        className="rounded-lg border border-line bg-surface px-4 py-6"
       >
         <p className="text-body text-ink-secondary">
           No entities yet — reset to the selected template, or add one.
@@ -101,7 +101,7 @@ export default function VisualSchemaEditor({ content, catalog, onChange, onReset
   return (
     <div
       data-testid="visual-editor"
-      className="dot-grid flex flex-col gap-3 rounded-lg border border-line bg-surface-inset p-3"
+      className="flex flex-col gap-[14px]"
     >
       <div className="flex items-center justify-between">
         <Legend />
@@ -160,7 +160,7 @@ function Legend() {
 
 function EntityCard({ entity, entityNames, content, catalog, selected, onSelect, onChange }) {
   return (
-    <section className="rounded-lg border border-line bg-surface-raised p-3">
+    <section className="rounded-lg border border-line bg-surface p-[18px]">
       <header className="flex items-center justify-between">
         <div className="flex items-baseline gap-2">
           <input
@@ -254,7 +254,7 @@ function FieldRow({ entity, field, entityNames, content, catalog, open, onToggle
 
   return (
     <div
-      className={`rounded-md border ${open ? "border-accent" : "border-line"} bg-surface`}
+      className={`rounded-md border ${open ? "border-accent" : "border-line-divider"} bg-surface-inset`}
     >
       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
         <input
@@ -284,8 +284,8 @@ function FieldRow({ entity, field, entityNames, content, catalog, open, onToggle
           className="shrink-0 rounded font-mono text-caption focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
         >
           <span
-            className="rounded px-1.5 py-0.5"
-            style={{ color: style.stroke, backgroundColor: `${style.stroke}1a` }}
+            className="rounded px-2 py-0.5"
+            style={{ color: style.badgeText, backgroundColor: style.badgeBg }}
           >
             {badge.type} · {badge.detail}
           </span>
@@ -449,7 +449,7 @@ function SecondaryButton({ onClick, children }) {
     <button
       type="button"
       onClick={onClick}
-      className="rounded-md border border-line bg-surface px-2.5 py-1 text-caption text-accent transition hover:border-line-focus hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+      className="rounded-md border border-line bg-surface px-2.5 py-1 text-caption text-accent-light transition hover:border-line-strong hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
     >
       {children}
     </button>

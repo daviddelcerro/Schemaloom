@@ -2,62 +2,100 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Design tokens — the single source of truth for the dark-mode palette described in
+/* Design tokens — the single source of truth for the dark "slate" palette described in
    .claude/skills/sdg-frontend-design/SKILL.md. Tailwind's theme (tailwind.config.js) maps
    utility classes onto these variables, so a token is defined once here and consumed as a
    class everywhere. */
 :root {
   /* Backgrounds */
-  --bg-canvas: #0d0f13;
-  --bg-surface: #15181f;
-  --bg-surface-raised: #1b1f28;
-  --bg-inset: #0a0c10;
+  --bg-canvas: #12161d;
+  --bg-surface: #1a2029;
+  --bg-surface-raised: #242b36;
+  --bg-surface-selected: #223a54; /* selected graph node */
+  --bg-inset: #151b23;
 
   /* Borders */
-  --border-default: #262b36;
-  --border-strong: #3a4152;
-  --border-focus: #818cf8;
+  --border-default: #2a313d;
+  --border-strong: #333b48;
+  /* The focus highlight is the one warm colour in the system: on a page this cool, an orange
+     ring is unmistakably "this is where you are typing" and can't be confused with a state
+     colour (valid/invalid) or with the accent, which is what actions are painted in. */
+  --border-focus: #d97757;
+  --border-selected: #7f9dc7; /* selected graph node — a selection, not a focus */
+  --border-divider: #232a35;
 
   /* Text */
-  --text-primary: #e7e9ee;
-  --text-secondary: #9aa1ae;
-  --text-tertiary: #626977;
-  --text-on-accent: #0d0f13;
+  --text-primary: #e7eaf0;
+  --text-secondary: #9aa3b2;
+  --text-tertiary: #6b7484;
+  --text-code: #cfd5df;
+  --text-on-accent: #ffffff;
 
   /* Accent */
-  --accent: #818cf8;
-  --accent-hover: #9ba4fa;
-  --accent-muted: #818cf833;
+  --accent: #4d6fa0;
+  --accent-hover: #5c80b5;
+  --accent-light: #9fb6d8;
+  --accent-muted: #223049;
 
   /* Semantic */
-  --success: #4ade80;
-  --success-muted: #4ade8022;
-  --warning: #fbbf24;
-  --warning-muted: #fbbf2422;
-  --error: #f87171;
-  --error-muted: #f8717122;
-  --info: #67e8f9;
+  --success: #7fd6a3;
+  --success-muted: #173a28;
+  --success-border: #2f5b40;
+  --success-surface: #14211a;
+  --warning: #dcb160;
+  --warning-muted: #2e2818;
+  --error: #e0928c;
+  --error-muted: #33201f;
+  --info: #6fc0b5;
 
-  /* Field-type accents */
-  --type-faker: #67e8f9;
-  --type-rule: #fbbf24;
-  --type-llm: #c084fc;
+  /* Field-type accents: text · dot/border · badge background */
+  --type-faker: #6fc0b5;
+  --type-faker-bg: #173230;
+  --type-rule: #dcb160;
+  --type-rule-bg: #2e2818;
+  --type-llm: #b6a0e0;
+  --type-llm-bg: #241f33;
+
+  /* Graph connectors */
+  --graph-line: #566072;
 }
 
 @layer base {
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: "Inter", system-ui, sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
-}
 
-@layer components {
-  /* Faint blueprint dot-grid for canvas-level containers only (never behind dense text).
-     Kept as a utility class rather than a Tailwind plugin to stay dependency-free. */
-  .dot-grid {
-    background-image: radial-gradient(var(--border-default) 1px, transparent 1px);
-    background-size: 20px 20px;
+  /* Native controls don't inherit colour: without this their text renders dark on dark. */
+  input,
+  select,
+  textarea,
+  button {
+    color: inherit;
+    font-family: inherit;
+  }
+
+  ::placeholder {
+    color: var(--text-tertiary);
+  }
+
+  /* Number spinners are dead weight here: every numeric field (rows, seed, batch size) is typed,
+     never nudged one at a time, and the arrows crowd the value inside the box. */
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  ::selection {
+    background: #2f3f57;
   }
 }

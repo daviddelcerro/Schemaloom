@@ -6,6 +6,7 @@ import ProviderModelFields, {
   FieldError,
   inputClass,
 } from "../common/ProviderModelFields.jsx";
+import Segmented from "../common/Segmented.jsx";
 
 // The run-configuration form. It maps directly onto the backend's POST /runs body — the
 // same RunConfig the CLI and library express — so no interface grows behaviour the others
@@ -104,22 +105,14 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
   }
 
   return (
-    <section aria-label="Run configuration" className="max-w-[720px]">
-      <div className="mb-3">
-        <h2 className="text-heading font-semibold text-ink-primary">Run configuration</h2>
-        <p className="text-caption text-ink-secondary">
-          Rows are pre-filled from the schema. Override any entity, pick a provider, then start
-          the run.
-        </p>
-      </div>
-
+    <section aria-label="Run configuration">
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col gap-5 rounded-lg border border-line bg-surface p-5"
+        className="flex flex-col gap-[22px] rounded-lg border border-line bg-surface p-[22px]"
       >
         <fieldset disabled={submitting} className="contents">
           <div>
-            <legend className="mb-2 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
+            <legend className="mb-3 text-caption font-semibold uppercase tracking-wider text-ink-tertiary">
               Rows per entity
             </legend>
             <div className="flex flex-col gap-2">
@@ -147,7 +140,10 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
                       value={rows[name]}
                       onChange={(e) => setRows((prev) => ({ ...prev, [name]: e.target.value }))}
                       aria-invalid={Boolean(rowErrors[name])}
-                      className={inputClass(Boolean(rowErrors[name]), "w-28 text-right")}
+                      className={inputClass(
+                        Boolean(rowErrors[name]),
+                        "w-[88px] text-right font-mono text-code",
+                      )}
                     />
                   </div>
                 </div>
@@ -158,53 +154,34 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
             ))}
           </div>
 
-          <ProviderModelFields
-            idPrefix="run"
-            provider={provider}
-            model={model}
-            onProviderChange={handleProviderChange}
-            onModelChange={(value) => {
-              setModel(value);
-              setModelEdited(true);
-            }}
-            modelError={modelError}
-          />
-
-          <div className="flex flex-col gap-1.5">
-            <span id="output-format-label" className="text-body text-ink-secondary">
-              Output format
-            </span>
-            <div
-              role="radiogroup"
-              aria-labelledby="output-format-label"
-              className="inline-flex w-fit overflow-hidden rounded-md border border-line"
-            >
-              {OUTPUT_FORMATS.map(([value, label]) => {
-                const selected = outputFormat === value;
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setOutputFormat(value)}
-                    className={[
-                      "border-l border-line px-3 py-1.5 font-mono text-code first:border-l-0",
-                      "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-line-focus",
-                      selected
-                        ? "bg-accent text-ink-on-accent"
-                        : "bg-surface-inset text-ink-secondary hover:text-ink-primary",
-                    ].join(" ")}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+          <div className="border-t border-line-divider pt-[22px]">
+            <ProviderModelFields
+              idPrefix="run"
+              provider={provider}
+              model={model}
+              onProviderChange={handleProviderChange}
+              onModelChange={(value) => {
+                setModel(value);
+                setModelEdited(true);
+              }}
+              modelError={modelError}
+            />
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="seed" className="text-body text-ink-secondary">
+            <span className="text-caption text-ink-secondary">Output format</span>
+            <Segmented
+              label="Output format"
+              value={outputFormat}
+              options={OUTPUT_FORMATS}
+              onChange={setOutputFormat}
+              radio
+              mono
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="seed" className="text-caption text-ink-secondary">
               Seed <span className="text-ink-tertiary">(optional)</span>
             </label>
             <input
@@ -216,12 +193,12 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
               value={seed}
               onChange={(e) => setSeed(e.target.value)}
               aria-invalid={Boolean(seedError)}
-              className={inputClass(Boolean(seedError), "w-48")}
+              className={inputClass(Boolean(seedError), "w-full")}
             />
             {seedError && <FieldError message={seedError} />}
           </div>
 
-          <div className="border-t border-line pt-3">
+          <div className="border-t border-line-divider pt-4">
             <button
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
@@ -248,7 +225,7 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
                   value={batchSize}
                   onChange={(e) => setBatchSize(e.target.value)}
                   aria-invalid={Boolean(batchError)}
-                  className={inputClass(Boolean(batchError), "w-48")}
+                  className={inputClass(Boolean(batchError), "w-full")}
                 />
                 <p className="text-caption text-ink-tertiary">
                   Rows generated and curated per streamed batch. Default {DEFAULT_BATCH_SIZE}.
@@ -267,19 +244,19 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
             </div>
           )}
 
-          <div className="flex items-center gap-3">
+          <div className="border-t border-line-divider pt-[18px]">
             <button
               type="submit"
               disabled={hasErrors || submitting}
-              className="rounded-md bg-accent px-4 py-2 text-body font-medium text-ink-on-accent transition hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full rounded-md bg-accent px-4 py-3 text-body font-semibold text-ink-on-accent transition hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? "Starting run…" : "Start run"}
             </button>
-            {hasErrors && !submitting && (
-              <span className="text-caption text-ink-tertiary">
-                Fix the highlighted fields to continue.
-              </span>
-            )}
+            <p className="mt-2.5 text-center text-caption text-ink-tertiary">
+              {hasErrors && !submitting
+                ? "Fix the highlighted fields to continue."
+                : "Live progress opens once the run begins."}
+            </p>
           </div>
         </fieldset>
       </form>

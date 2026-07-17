@@ -145,18 +145,18 @@ export default function SchemaInit({ onDrafted, confirmReplace }) {
     <form
       onSubmit={handleSubmit}
       aria-label="Generate schema from a description"
-      className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4"
+      className="flex flex-col gap-3 border-t border-line-divider pt-4"
     >
       <div>
         <h3 className="text-body font-semibold text-ink-primary">Generate from a description</h3>
-        <p className="text-caption text-ink-secondary">
+        <p className="text-caption text-ink-tertiary">
           The model drafts a schema, validates it, and re-drafts against its own errors. Review
           the result before running it.
         </p>
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="init-description" className="text-body text-ink-secondary">
+        <label htmlFor="init-description" className="text-caption text-ink-secondary">
           Description
         </label>
         <textarea
@@ -206,7 +206,7 @@ export default function SchemaInit({ onDrafted, confirmReplace }) {
         <button
           type="submit"
           disabled={!canGenerate}
-          className="rounded-md bg-accent px-4 py-2 text-body font-medium text-ink-on-accent transition hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
+          className="rounded-md border border-line-strong bg-accent-muted px-4 py-2 text-caption font-semibold text-accent-light transition hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
         >
           {busy ? "Generating…" : "Generate schema"}
         </button>

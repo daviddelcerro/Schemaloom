@@ -135,24 +135,18 @@ describe("SchemaEditor", () => {
     expect(typeof validateSchema.mock.calls[0][0]).toBe("string");
   });
 
-  it("shows success info and lifts the report up on a valid schema", async () => {
+  it("lifts the report up and clears its own result panel on a valid schema", async () => {
     validateSchema.mockResolvedValue({ ok: true, report: SUCCESS_REPORT });
     const onValidatedReport = vi.fn();
     await renderEditor({ onValidatedReport });
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
 
-    // Wait for the success transition (unique text), then scope to the result panel:
-    // the CodeMirror editor also renders the schema text, so unscoped text queries would
-    // be ambiguous.
-    await screen.findByText(/is valid/i);
-    const panel = screen.getByTestId("validation-result");
-    expect(panel).toHaveTextContent(/is valid/i);
-    expect(panel).toHaveTextContent("2");
-    expect(panel).toHaveTextContent("5");
-    // Entity order rendered in the panel.
-    expect(within(panel).getByText("person")).toBeInTheDocument();
-    expect(onValidatedReport).toHaveBeenCalledWith(SUCCESS_REPORT);
+    // A valid schema is described by the ValidationSummary card in the "Inspect & validate"
+    // lane (fed by this report), so the editor's own result panel says nothing.
+    await waitFor(() => expect(onValidatedReport).toHaveBeenCalledWith(SUCCESS_REPORT));
+    expect(screen.queryByTestId("validation-result")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("lists structured errors (entity/field/key/message) on a failed validation", async () => {
@@ -236,7 +230,7 @@ describe("SchemaEditor", () => {
     expect(screen.getByLabelText(/template/i)).toHaveValue("emails");
 
     fireEvent.click(screen.getByRole("button", { name: /run validation/i }));
-    await screen.findByText(/is valid/i);
+    await waitFor(() => expect(onValidatedReport).toHaveBeenCalledWith(SUCCESS_REPORT));
 
     fireEvent.change(screen.getByLabelText(/template/i), { target: { value: "iot_sensors" } });
 

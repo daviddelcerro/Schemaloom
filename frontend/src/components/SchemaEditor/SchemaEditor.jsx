@@ -3,6 +3,8 @@ import CodeMirror from "@uiw/react-codemirror";
 import { yaml } from "@codemirror/lang-yaml";
 
 import { getDslCatalog, getSchemaTemplates, validateSchema } from "../../api/client.js";
+import LaneHeader from "../common/LaneHeader.jsx";
+import Segmented from "../common/Segmented.jsx";
 import SchemaInit from "../SchemaInit/SchemaInit.jsx";
 import { buildSchemaExtensions, insertSnippet, SNIPPETS } from "./schemaAssist.js";
 import { buildFix, applyFix } from "./quickFix.js";
@@ -47,7 +49,6 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
   const [draftNotice, setDraftNotice] = useState(null);
   // status: "idle" | "validating" | "success" | "error"
   const [status, setStatus] = useState("idle");
-  const [report, setReport] = useState(null);
   const [errors, setErrors] = useState([]);
   // The DSL catalog powers autocomplete, hover, and the missing-key quick-fix. It is static
   // per backend build, so it is fetched once on mount and cached; every feature reads this
@@ -115,20 +116,17 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     try {
       const result = await validateSchema(text);
       if (result.ok) {
-        setReport(result.report);
         setErrors([]);
         setStatus("success");
         onValidatedReport?.(result.report);
         onValidatedContent?.(text);
       } else {
-        setReport(null);
         setErrors(result.errors);
         setStatus("error");
         onValidatedReport?.(null);
         onValidatedContent?.(null);
       }
     } catch (err) {
-      setReport(null);
       setErrors([
         { entity: null, field: null, key: null, message: `Could not reach the server: ${err.message}` },
       ]);
@@ -158,7 +156,6 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
   function replaceContent(text) {
     setContent(text);
     setLoadedContent(text);
-    setReport(null);
     setErrors([]);
     setStatus("idle");
     onValidatedReport?.(null);
@@ -181,7 +178,6 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
     if (!isDirty) return;
     if (!window.confirm("Discard your changes and reload the schema you started from?")) return;
     setContent(loadedContent);
-    setReport(null);
     setErrors([]);
     setStatus("idle");
     onValidatedReport?.(null);
@@ -222,26 +218,24 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
   }
 
   return (
-    <section className="flex flex-col gap-3" aria-label="Schema editor">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-heading font-semibold text-ink-primary">Schema</h2>
-          <p className="text-caption text-ink-tertiary">
-            Start from a template or a description, then edit it into your own.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => runValidation(content)}
-          disabled={status === "validating"}
-          className="rounded-md bg-accent px-4 py-2 text-body font-medium text-ink-on-accent transition hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {status === "validating" ? "Validating…" : "Run validation"}
-        </button>
-      </div>
+    <section className="flex flex-col gap-[18px]" aria-label="Schema editor">
+      <LaneHeader
+        step={1}
+        title="Define schema"
+        action={
+          <button
+            type="button"
+            onClick={() => runValidation(content)}
+            disabled={status === "validating"}
+            className="rounded-md bg-accent px-4 py-2 text-body font-semibold text-ink-on-accent transition hover:bg-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {status === "validating" ? "Validating…" : "Run validation"}
+          </button>
+        }
+      />
 
-      {/* Two ways to get a starting schema, grouped: pick one that exists, or describe one. */}
-      <div className="flex flex-col gap-2">
+      {/* Two ways to get a starting schema, in one card: pick one that exists, or describe one. */}
+      <div className="flex flex-col gap-4 rounded-lg border border-line bg-surface p-5">
         <TemplatePicker
           templates={templates}
           templateName={templateName}
@@ -260,7 +254,12 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
       {draftNotice && <DraftNotice notice={draftNotice} />}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ModeToggle mode={mode} onChange={setMode} />
+        <Segmented
+          label="Editor mode"
+          value={mode}
+          options={EDITOR_MODES}
+          onChange={setMode}
+        />
         {mode === "yaml" && (
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Insert snippet">
             <InsertButton onClick={() => handleInsert(SNIPPETS.entity)}>+ Entity</InsertButton>
@@ -288,7 +287,7 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
           onResetTemplate={resetChanges}
         />
       ) : (
-        <div className="overflow-hidden rounded-lg border border-line">
+        <div className="overflow-hidden rounded-lg border border-line bg-surface-inset">
           <CodeMirror
             value={content}
             height="420px"
@@ -305,7 +304,6 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
 
       <ResultPanel
         status={status}
-        report={report}
         errors={errors}
         content={content}
         catalog={catalog}
@@ -341,7 +339,7 @@ function TemplatePicker({ templates, templateName, error, onPick }) {
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-3">
       <label htmlFor="schema-template" className="text-caption text-ink-secondary">
         Template
       </label>
@@ -349,7 +347,7 @@ function TemplatePicker({ templates, templateName, error, onPick }) {
         id="schema-template"
         value={templateName}
         onChange={(event) => onPick(event.target.value)}
-        className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 py-1 text-caption text-ink-primary transition hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+        className="min-w-0 flex-1 rounded-md border border-line bg-surface-inset px-3 py-2 text-caption text-ink-primary transition hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
       >
         {/* Only present once the editor holds something that is not a template (an AI draft). */}
         {templateName === "" && (
@@ -385,53 +383,24 @@ function DraftNotice({ notice }) {
   );
 }
 
-function ModeToggle({ mode, onChange }) {
-  // Segmented control, same pattern as the export-format control: active segment on --accent.
-  const segments = [
-    ["visual", "Visual"],
-    ["yaml", "YAML"],
-  ];
-  return (
-    <div
-      className="inline-flex overflow-hidden rounded-md border border-line"
-      role="group"
-      aria-label="Editor mode"
-    >
-      {segments.map(([value, label]) => {
-        const active = mode === value;
-        return (
-          <button
-            key={value}
-            type="button"
-            onClick={() => onChange(value)}
-            aria-pressed={active}
-            className={`px-3 py-1 text-caption font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus ${
-              active
-                ? "bg-accent text-ink-on-accent"
-                : "bg-surface text-ink-secondary hover:text-ink-primary"
-            }`}
-          >
-            {label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
+const EDITOR_MODES = [
+  ["visual", "Visual"],
+  ["yaml", "YAML"],
+];
 
 function InsertButton({ onClick, children }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-caption text-accent transition hover:border-line-focus hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+      className="rounded-md border border-line bg-accent-muted px-2.5 py-1 font-mono text-caption text-accent-light transition hover:border-line-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
     >
       {children}
     </button>
   );
 }
 
-function ResultPanel({ status, report, errors, content, catalog, onApplyFix }) {
+function ResultPanel({ status, errors, content, catalog, onApplyFix }) {
   if (status === "idle") {
     return (
       <p
@@ -483,7 +452,7 @@ function ResultPanel({ status, report, errors, content, catalog, onApplyFix }) {
                   <button
                     type="button"
                     onClick={() => onApplyFix(fix)}
-                    className="mt-1.5 inline-flex items-center rounded border border-line-strong bg-surface-raised px-2 py-0.5 font-mono text-caption text-accent transition hover:border-line-focus hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+                    className="mt-1.5 inline-flex items-center rounded border border-line-strong bg-surface-raised px-2 py-0.5 font-mono text-caption text-accent-light transition hover:border-line-strong hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
                   >
                     {fix.label}
                   </button>
@@ -496,50 +465,9 @@ function ResultPanel({ status, report, errors, content, catalog, onApplyFix }) {
     );
   }
 
-  // status === "success"
-  return (
-    <div
-      data-testid="validation-result"
-      className="rounded-md border border-line bg-surface px-3 py-2 text-body"
-    >
-      <p className="font-semibold text-success">
-        Schema “<span className="font-mono">{report.name}</span>” is valid.
-      </p>
-      <div className="mt-1 flex gap-4 text-ink-secondary">
-        <span>
-          <span className="font-medium text-ink-primary">{report.entity_count}</span> entities
-        </span>
-        <span>
-          <span className="font-medium text-ink-primary">{report.field_count}</span> fields
-        </span>
-      </div>
-
-      <p className="mt-2 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
-        Entity generation order
-      </p>
-      <ol className="mt-1 list-decimal pl-5 text-ink-secondary">
-        {report.entity_order.map((name) => (
-          <li key={name} className="font-mono text-code text-ink-primary">
-            {name}
-          </li>
-        ))}
-      </ol>
-
-      <p className="mt-2 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
-        Field generation order
-      </p>
-      <ul className="mt-1 space-y-1 text-ink-secondary">
-        {report.entity_order.map((name) => (
-          <li key={name}>
-            <span className="font-mono text-code text-ink-primary">{name}:</span>{" "}
-            <span className="font-mono text-code">
-              {report.entities[name].field_order.join(" → ")}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+  // status === "success" — a valid schema is described by the ValidationSummary card in the
+  // "Inspect & validate" lane, right next to the graph it produced. Nothing to repeat here.
+  return null;
 }
 
 function Tag({ label, value, tone }) {

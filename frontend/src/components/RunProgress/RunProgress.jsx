@@ -24,7 +24,7 @@ const MAX_CURATED_ROWS = 2000;
 
 const STATUS_STYLE = {
   pending: { label: "Pending", cls: "border-line-strong bg-surface-raised text-ink-secondary" },
-  running: { label: "Running", cls: "border-accent bg-accent-muted text-accent" },
+  running: { label: "Running", cls: "border-accent bg-accent-muted text-accent-light" },
   completed: { label: "Completed", cls: "border-success bg-success-muted text-success" },
   failed: { label: "Failed", cls: "border-error bg-error-muted text-error" },
   cancelled: { label: "Cancelled", cls: "border-warning bg-warning-muted text-warning" },
