@@ -1,13 +1,4 @@
-"""JSON exporter: one ``.json`` file per entity, each a single JSON array.
-
-Unlike :class:`~sdg.exporters.jsonl.JsonlExporter` (one object per line), this writes a
-single valid JSON array per entity at ``<output_dir>/<entity>.json``. The
-:class:`~sdg.exporters.base.Exporter` contract forbids holding the whole dataset in
-memory, so the array is emitted incrementally: ``[`` is written when the file opens,
-each row is preceded by a ``,`` separator except the first, and the closing ``]`` is
-written in :meth:`~JsonArrayExporter.close`. A per-entity "wrote a row yet" flag drives
-the separator placement.
-"""
+"""JSON exporter: one ``.json`` file per entity, each a single JSON array."""
 
 from __future__ import annotations
 

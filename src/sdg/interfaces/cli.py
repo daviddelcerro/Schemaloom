@@ -71,6 +71,8 @@ class OutputFormat(str, Enum):
     JSONL = "jsonl"
     CSV = "csv"
     JSON = "json"
+    PARQUET = "parquet"
+    HF = "hf"
 
 
 def _configure_logging(*, quiet: bool, verbose: bool) -> None:

@@ -109,6 +109,27 @@ def test_json_format_produces_json_array_file(tmp_path: Path) -> None:
     assert len(rows) == 4
 
 
+def test_parquet_format_produces_parquet_file(tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+
+    out_dir = _run(tmp_path, "parquet")
+    path = out_dir / "user.parquet"
+    assert path.exists()
+    table = pq.read_table(path)
+    assert table.num_rows == 4
+    assert table.column_names == ["user_id", "full_name"]
+
+
+def test_hf_format_saves_dataset_and_card(tmp_path: Path) -> None:
+    import datasets
+
+    out_dir = _run(tmp_path, "hf")
+    dataset = datasets.load_from_disk(str(out_dir / "user"))
+    assert dataset.num_rows == 4
+    # The card carries the run metadata the pipeline passes through (schema name).
+    assert "mini" in (out_dir / "README.md").read_text(encoding="utf-8")
+
+
 def test_unknown_format_raises_value_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown output_format"):
         generate_dataset(
@@ -117,5 +138,5 @@ def test_unknown_format_raises_value_error(tmp_path: Path) -> None:
             seed=_SEED,
             provider_config=LLMGenerationConfig(provider="openai", model="gpt-4o-mini"),
             provider=_EchoProvider(),
-            output_format="parquet",
+            output_format="avro",  # a genuinely unsupported format
         )

@@ -1,22 +1,14 @@
 """The :class:`Exporter` interface every concrete exporter implements.
 
-Interface shape
----------------
-The pipeline streams generation as a sequence of ``(entity_name, batch)`` pairs:
-structural generation produces a batch, semantic generation fills its ``llm``
-fields, and (eventually) curation accepts or rejects rows — batch by batch, never
-as whole-dataset phases. The exporter is the sink at the end of that loop.
+The pipeline hands each completed ``(entity, batch)`` to :meth:`Exporter.write`, which
+appends it immediately and holds no more than one batch in memory. An exporter is a
+context manager so :meth:`close` (success) or :meth:`abort` (failure) runs automatically.
 
-Rather than have the exporter *consume* an async iterator itself, the interface is
-a passive, incremental :meth:`Exporter.write` call: the pipeline owns the batch
-loop (it must also interleave curation and build a run summary), and simply hands
-each completed batch to the exporter as it becomes ready. The exporter appends that
-batch to its output immediately and holds no more than one batch in memory.
-
-An :class:`Exporter` is a context manager so it can own resources (open file
-handles, database connections) across many :meth:`write` calls and flush/close them
-deterministically. Concrete exporters open their targets lazily on first write and
-release them in :meth:`close`.
+``close`` commits the run — flushing files and, for a publishing sink, uploading. ``abort``
+releases resources without committing, so a crash mid-run never publishes a partial
+dataset. :meth:`__exit__` routes to ``abort`` when the ``with`` body raised, else ``close``.
+The default ``abort`` calls ``close``, which is right for a file exporter; only a sink whose
+``close`` publishes needs to override it.
 """
 
 from __future__ import annotations
@@ -30,10 +22,7 @@ from typing import Any
 class Exporter(ABC):
     """Incremental sink for generated rows, grouped per entity.
 
-    Implementations receive rows in batches through :meth:`write` and must not
-    buffer the whole dataset: a batch is expected to be appended to durable output
-    (or streamed onward) before the next batch arrives. Use the exporter as a
-    context manager so :meth:`close` always runs::
+    Use as a context manager so the run is finalised or aborted automatically::
 
         with SomeExporter(...) as exporter:
             for entity, batch in pipeline_batches:
@@ -42,23 +31,27 @@ class Exporter(ABC):
 
     @abstractmethod
     def write(self, entity: str, rows: Sequence[dict[str, Any]]) -> None:
-        """Append ``rows`` to ``entity``'s output.
-
-        Called once per completed batch. Successive calls for the same entity must
-        append — never truncate — so batches written earlier remain present.
+        """Append ``rows`` to ``entity``'s output (append, never truncate).
 
         Args:
-            entity: The entity these rows belong to. Rows of different entities are
-                kept separate (e.g. one file, table, or split per entity).
+            entity: The entity these rows belong to; entities are kept separate.
             rows: The batch of row dicts to append. May be empty.
         """
 
     @abstractmethod
     def close(self) -> None:
-        """Flush and release any resources held (files, connections).
+        """Finalise a successful run: flush, release resources, and commit output.
 
-        Must be idempotent: calling it twice is safe.
+        Only called when the run finished without raising. Must be idempotent.
         """
+
+    def abort(self) -> None:
+        """Release resources after a failed run without committing. Must be idempotent.
+
+        The default calls :meth:`close`; a sink whose ``close`` publishes must override
+        this to tear down without publishing.
+        """
+        self.close()
 
     def __enter__(self) -> "Exporter":
         """Enter the exporter's context, returning ``self``."""
@@ -70,5 +63,8 @@ class Exporter(ABC):
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        """Close the exporter on context exit, even if the body raised."""
-        self.close()
+        """Finalise on a clean exit; abort (no commit) if the ``with`` body raised."""
+        if exc_type is not None:
+            self.abort()
+        else:
+            self.close()

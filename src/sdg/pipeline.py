@@ -62,16 +62,74 @@ from .generators.llm import (
 from .generators.structural import GeneratedData, StructuralGenerator
 from .schema.loader import load_schema
 from .schema.models import LLMField, Schema
+from .schema.types import ColumnType, derive_types
 
 _DEFAULT_BATCH_SIZE = 50
 
-# Export format identifier -> Exporter class. The one place a format string is resolved
-# to an implementation; the CLI/API enum and this mapping are the two ends of the same set.
-_EXPORTERS: dict[str, type[Exporter]] = {
+# Core (always-available) formats. The typed formats (``parquet``, ``hf``) are behind
+# optional extras and imported lazily, so importing this module never pulls pyarrow or
+# datasets. Together they are the vocabulary the CLI/API ``OutputFormat`` enum mirrors.
+_CORE_EXPORTERS: dict[str, type[Exporter]] = {
     "jsonl": JsonlExporter,
     "csv": CsvExporter,
     "json": JsonArrayExporter,
 }
+# Formats that get the schema-derived ``types=`` column-type map in their constructor.
+_TYPED_FORMATS = ("parquet", "hf")
+_KNOWN_FORMATS = tuple(_CORE_EXPORTERS) + _TYPED_FORMATS
+
+
+def _load_typed_exporter(output_format: str) -> type[Exporter]:
+    """Import a typed exporter class lazily, raising a clear error if its extra is missing."""
+    if output_format == "parquet":
+        try:
+            from .exporters.parquet import ParquetExporter
+        except ImportError as exc:  # pyarrow not installed
+            raise ValueError(
+                "output_format 'parquet' requires the 'parquet' extra; install it with "
+                "`pip install synthetic-data-generator[parquet]`"
+            ) from exc
+        return ParquetExporter
+    try:
+        from .exporters.hf_datasets import HFExporter
+    except ImportError as exc:  # datasets / huggingface_hub not installed
+        raise ValueError(
+            "output_format 'hf' requires the 'hf' extra; install it with "
+            "`pip install synthetic-data-generator[hf]`"
+        ) from exc
+    return HFExporter
+
+
+def _build_exporter_factory(
+    output_format: str,
+    out_dir: Path,
+    schema: Schema,
+    *,
+    seed: Union[int, None],
+    provider_config: LLMGenerationConfig,
+) -> Callable[[], Exporter]:
+    """Return a zero-arg factory that builds the exporter for ``output_format``.
+
+    Core formats take only the output directory; typed formats also get the derived
+    column-type map (``hf`` additionally gets card metadata). Types are derived only when a
+    typed format is selected.
+    """
+    if output_format in _CORE_EXPORTERS:
+        core_cls = _CORE_EXPORTERS[output_format]
+        return lambda: core_cls(out_dir)
+
+    column_types: dict[str, dict[str, ColumnType]] = derive_types(schema)
+    typed_cls = _load_typed_exporter(output_format)
+    if output_format == "parquet":
+        return lambda: typed_cls(out_dir, column_types)
+    card_metadata = {
+        "schema": schema.name,
+        "seed": seed if seed is not None else schema.seed,
+        "provider": provider_config.provider,
+        "model": provider_config.model,
+    }
+    return lambda: typed_cls(out_dir, column_types, card_metadata=card_metadata)
+
 
 _logger = logging.getLogger(__name__)
 
@@ -363,18 +421,19 @@ def generate_dataset(
         ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or
             a ``row_overrides`` entry names an unknown entity or a non-positive count.
     """
-    try:
-        exporter_cls = _EXPORTERS[output_format]
-    except KeyError:
-        known = ", ".join(sorted(_EXPORTERS))
+    if output_format not in _KNOWN_FORMATS:
         raise ValueError(
-            f"unknown output_format {output_format!r}; known formats: {known}"
-        ) from None
+            f"unknown output_format {output_format!r}; known formats: "
+            f"{', '.join(_KNOWN_FORMATS)}"
+        )
     schema = load_schema(schema_path)
     _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
+    make_exporter = _build_exporter_factory(
+        output_format, out_dir, schema, seed=seed, provider_config=provider_config
+    )
 
     validator = validator if validator is not None else FieldValidator()
     deduplicator = (
@@ -405,7 +464,7 @@ def generate_dataset(
 
     async def _run() -> None:
         generated: GeneratedData = {name: [] for name in schema.entities}
-        with exporter_cls(out_dir) as exporter:
+        with make_exporter() as exporter:
             for entity_name, batch in structural_gen.iter_batches(batch_size):
                 # Graceful cancellation: honour a request at the batch boundary so the
                 # in-flight batch is never abandoned half-written and every batch already

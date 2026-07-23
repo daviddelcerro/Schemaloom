@@ -19,20 +19,29 @@ dependencies = [
     "fastapi",
     "uvicorn",
     "pandas",
-    "pyarrow",
-    "datasets",
     "sqlalchemy",
     "sentence-transformers",
     "pyyaml",
 ]
 
 [project.optional-dependencies]
+# Typed exporters behind extras to keep the core install light (datasets is heavy).
+parquet = [
+    "pyarrow",
+]
+hf = [
+    "datasets",
+    "huggingface_hub",
+]
 dev = [
     "pytest",
     "ruff",
     "black",
     "build",
     "httpx",
+    "pyarrow",
+    "datasets",
+    "huggingface_hub",
 ]
 
 [project.scripts]
