@@ -1,16 +1,8 @@
-"""CSV exporter: one ``.csv`` file per entity, written incrementally.
+"""CSV exporter: one ``.csv`` file per entity, via :class:`csv.DictWriter`.
 
-Each entity is streamed to ``<output_dir>/<entity>.csv`` through a
-:class:`csv.DictWriter`. File handles are opened lazily on the first
-:meth:`CsvExporter.write` for an entity and stay open across batches, so a batch is
-appended without rereading or rewriting earlier batches — nothing is buffered beyond
-the batch being written.
-
-Header assumption: the header is written once, from the keys of the first row of the
-first non-empty batch for an entity. Every row of a given entity is expected to share
-the same key set (the schema fixes each entity's fields), so that first row's keys
-define the columns for the whole file. A later row carrying an unknown key would raise,
-which is the correct loud failure for a schema violation rather than silent data loss.
+Handles open lazily on first write and stay open across batches. The header is written
+once from the first row's keys (the schema fixes each entity's fields); a later row with
+an unknown key raises, which is the correct loud failure for a schema violation.
 """
 
 from __future__ import annotations
@@ -27,12 +19,7 @@ from .base import Exporter
 
 
 def _to_cell(value: Any) -> Any:
-    """Return a CSV-safe cell value.
-
-    Datetimes/dates become ISO 8601 strings (matching the JSON exporters). CSV has no
-    representation for nested structures, so ``dict``/``list`` values are serialised to
-    a compact JSON string; every other value is written by ``csv`` as-is.
-    """
+    """Return a CSV-safe cell: dates as ISO strings, dict/list as JSON, else as-is."""
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, default=json_default)
     if isinstance(value, (datetime, date)):
@@ -49,14 +36,7 @@ class CsvExporter(Exporter):
     """
 
     def __init__(self, output_dir: Union[str, Path]) -> None:
-        """Create an exporter targeting ``output_dir``.
-
-        The directory is not created until the first row is written, so constructing an
-        exporter has no filesystem side effects.
-
-        Args:
-            output_dir: Destination directory for the per-entity ``.csv`` files.
-        """
+        """Create an exporter targeting ``output_dir`` (no filesystem side effects yet)."""
         self.output_dir = Path(output_dir)
         self._handles: dict[str, IO[str]] = {}
         self._writers: dict[str, "csv.DictWriter"] = {}
@@ -75,11 +55,7 @@ class CsvExporter(Exporter):
         self._handles[entity].flush()
 
     def _writer_for(self, entity: str, first_row: dict[str, Any]) -> "csv.DictWriter":
-        """Return the entity's writer, opening the file and writing the header once.
-
-        The header columns are taken from ``first_row``'s keys on first use (see the
-        module docstring's header assumption) and reused for every later batch.
-        """
+        """Return the entity's writer, opening the file and writing the header once."""
         writer = self._writers.get(entity)
         if writer is None:
             self.output_dir.mkdir(parents=True, exist_ok=True)

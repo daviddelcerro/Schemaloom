@@ -1,33 +1,18 @@
-"""Semantic (LLM) generation of the ``llm`` fields structural generation leaves blank.
+"""Semantic (LLM) generation of the ``llm`` fields structural generation leaves ``None``.
 
-Structural generation runs first and fills every ``faker``/``rule`` field, leaving
-each ``llm`` field as ``None``. This module fills those blanks: for each ``llm``
-field it builds a prompt from the row's already-generated values (via
+For each ``llm`` field it builds a prompt from the row's already-generated values (via
 :func:`sdg.generators.context.build_prompt`) and calls a provider through the single
-:class:`LLMProvider` interface.
+:class:`LLMProvider` interface. The only implementation, :class:`LiteLLMProvider`, defers
+provider plumbing to ``litellm``, so there is no per-provider branching here. Provider,
+model, fallback chain, temperature and concurrency/retry knobs are all config
+(:class:`LLMGenerationConfig`), never hardcoded. Calls are capped by one shared semaphore;
+each provider is retried with backoff, then the next in the chain is tried, and a field
+that exhausts every provider raises :class:`FieldGenerationError` rather than inventing a
+placeholder. :meth:`SemanticGenerator.iter_batches` mirrors the structural batch interface
+so the pipeline can stream.
 
-Design summary
---------------
-- **One provider interface.** All calls go through :class:`LLMProvider`. The only
-  implementation, :class:`LiteLLMProvider`, delegates to ``litellm`` so provider
-  plumbing (OpenAI, Anthropic, Gemini, Ollama, ...) stays a configuration concern;
-  there is no per-provider branching in this module.
-- **Config-driven provider/model, never hardcoded.** :class:`LLMGenerationConfig`
-  carries the primary provider+model, an ordered fallback list, temperature, and the
-  concurrency/retry knobs.
-- **Bounded concurrency.** A single :class:`asyncio.Semaphore` (``max_concurrency``)
-  caps the number of in-flight LLM calls across the whole run.
-- **Retry then fall back.** Each provider is retried with exponential backoff up to
-  ``max_retries`` times; when a provider is exhausted the next provider in the chain
-  is tried. When every provider is exhausted for a field, generation does *not*
-  invent a placeholder — it raises :class:`FieldGenerationError` carrying a
-  structured :class:`GenerationFailure` the caller can act on.
-- **Streaming batches.** :meth:`SemanticGenerator.iter_batches` mirrors the
-  structural generator's batch interface (as an async iterator) so the pipeline can
-  run structural batch -> semantic fill -> curation, batch by batch.
-
-Secrets: API keys are never read, logged, or persisted here. ``litellm`` reads them
-from its standard environment variables; nothing in this module touches them.
+Secrets: API keys are never read, logged, or persisted here; ``litellm`` reads them from
+its standard environment variables.
 """
 
 from __future__ import annotations
@@ -45,14 +30,10 @@ from .structural import GeneratedData
 
 _DEFAULT_MAX_CONCURRENCY = 8
 
-# The system prompt every *field* generation and regeneration call carries. It is
-# deliberately not in context.py: that module interpolates a field's own template,
-# whereas this is framing for the provider call itself and is never interpolated.
-# Small local models leak meta-commentary ("Sure, here's...") and placeholder brackets
-# ("[Product Name]") often enough that catching them in curation costs a regeneration
-# attempt every time; stating the rules up front is the cheaper half of the fix. The
-# detection in curation/validation.py stays — this reduces the rate, it does not
-# guarantee zero. Not passed by schema_init.py, which drafts YAML and needs its own.
+# System prompt every field generation/regeneration call carries (never interpolated).
+# Stating the rules up front cheaply reduces meta-commentary/placeholder leakage from
+# small local models; curation/validation.py still catches the rest. schema_init.py, which
+# drafts YAML, uses its own.
 _FIELD_GENERATION_SYSTEM_PROMPT = """\
 You are a data-generation engine producing a single field's value for a synthetic \
 dataset. Follow the user instruction exactly and output nothing else.
@@ -87,9 +68,7 @@ class ProviderSpec(BaseModel):
     """A single provider+model endpoint.
 
     Attributes:
-        provider: A ``litellm`` provider name (e.g. ``"openai"``, ``"anthropic"``,
-            ``"gemini"``, ``"ollama"``). Passed to ``litellm`` as the provider; never
-            hardcoded in code.
+        provider: A ``litellm`` provider name (e.g. ``"openai"``, ``"ollama"``).
         model: The model name within that provider (e.g. ``"gpt-4o-mini"``).
     """
 
@@ -100,34 +79,21 @@ class ProviderSpec(BaseModel):
 
 
 class LLMGenerationConfig(BaseModel):
-    """The minimal config the semantic layer needs.
-
-    This is intentionally *not* the full ``RunConfig``: it carries only what LLM
-    generation requires. The pipeline layer composes it into the wider run config.
+    """The minimal config the semantic layer needs (not the full ``RunConfig``).
 
     Attributes:
         provider: The primary provider name.
         model: The primary model name.
-        fallback_providers: Ordered provider+model endpoints tried, in order, only
-            after the primary is exhausted. Empty means no fallback.
-        temperature: Sampling temperature passed to the provider. LLM output is not
-            deterministic; this exposes the knob rather than pretending otherwise.
+        fallback_providers: Endpoints tried, in order, after the primary is exhausted.
+        temperature: Sampling temperature passed to the provider.
         max_concurrency: Maximum number of concurrent in-flight LLM calls.
-        max_retries: Maximum retries (beyond the first attempt) per provider before
-            falling back to the next provider.
+        max_retries: Retries (beyond the first attempt) per provider before falling back.
         retry_base_delay_seconds: Base delay for exponential backoff between retries.
-        request_timeout_seconds: Per-call wall-clock timeout passed to the provider. A
-            local reasoning model (e.g. Qwen3 in thinking mode) can otherwise hang a
-            single call for minutes with no upper bound; on timeout the call fails and
-            the normal retry/fallback path takes over instead of stalling the run.
-        retry_temperature_increment: Amount added to ``temperature`` for each curation
-            regeneration attempt of a rejected field. A low-temperature local model can
-            otherwise emit byte-identical text on every retry and burn the whole retry
-            budget; nudging temperature upward per attempt widens the sampling so a
-            genuinely different candidate can appear. Applies only to regeneration — the
-            first (baseline) generation always uses ``temperature`` unchanged.
-        max_temperature: Upper bound the escalating regeneration temperature is clamped
-            to, so later attempts do not run away into incoherent output.
+        request_timeout_seconds: Per-call wall-clock timeout, so a slow local model cannot
+            hang the run; on timeout the retry/fallback path takes over.
+        retry_temperature_increment: Added to ``temperature`` per regeneration attempt so a
+            low-temperature model diverges from byte-identical retries. Regeneration only.
+        max_temperature: Ceiling the escalating regeneration temperature is clamped to.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -148,17 +114,16 @@ class LLMGenerationConfig(BaseModel):
         return [ProviderSpec(provider=self.provider, model=self.model), *self.fallback_providers]
 
     def temperature_for_retry(self, retry_number: int) -> float:
-        """Return the sampling temperature to use for a given regeneration attempt.
+        """Return the sampling temperature for a given regeneration attempt.
 
         Args:
-            retry_number: ``0`` for the baseline (first) generation, ``1`` for the first
-                regeneration, ``2`` for the second, and so on. Negative values are
-                treated as ``0``.
+            retry_number: ``0`` for the baseline generation, ``1``+ for regenerations.
+                Negative values are treated as ``0``.
 
         Returns:
             The baseline ``temperature`` when ``retry_number <= 0``; otherwise
             ``temperature`` plus ``retry_temperature_increment`` per attempt, clamped to
-            ``max_temperature`` so escalation cannot exceed the configured ceiling.
+            ``max_temperature``.
         """
         if retry_number <= 0:
             return self.temperature
@@ -202,10 +167,7 @@ class LLMGenerationError(RuntimeError):
 
 
 class FieldGenerationError(LLMGenerationError):
-    """Every provider (and its retries) was exhausted for one field.
-
-    No placeholder is substituted; the caller receives this structured failure and
-    decides what to do (regenerate, drop, abort the run, ...).
+    """Every provider (and its retries) was exhausted for one field; no placeholder used.
 
     Attributes:
         failure: The structured description of what was tried and how it failed.
@@ -227,10 +189,9 @@ class FieldGenerationError(LLMGenerationError):
 
 @runtime_checkable
 class LLMProvider(Protocol):
-    """The single interface every LLM call in the project goes through.
+    """The single interface every LLM call goes through; implementations must be concurrency-safe.
 
-    Implementations translate a prompt and a chosen model into generated text. They
-    must be safe to call concurrently.
+    Translate a prompt and chosen model into generated text.
     """
 
     async def generate(
@@ -241,10 +202,8 @@ class LLMProvider(Protocol):
         Args:
             prompt: The fully interpolated prompt, sent as the user message.
             model: The model name to use.
-            system: Optional system-role framing sent ahead of ``prompt``. ``None``
-                sends no system message, keeping the interface generic: each caller
-                supplies the framing its own task needs (field generation and schema
-                drafting want different ones).
+            system: Optional system-role framing sent ahead of ``prompt``; ``None`` sends
+                no system message, so each caller supplies its own framing.
             **kwargs: Provider-agnostic options (e.g. ``provider``, ``temperature``).
 
         Returns:
@@ -254,16 +213,11 @@ class LLMProvider(Protocol):
 
 
 class LiteLLMProvider:
-    """:class:`LLMProvider` backed by ``litellm.acompletion``.
-
-    ``litellm`` handles all provider-specific transport, so this class contains no
-    per-provider branching. The provider is passed through as ``custom_llm_provider``
-    so ``litellm`` routes to the configured backend.
+    """:class:`LLMProvider` backed by ``litellm.acompletion`` (no per-provider branching).
 
     Args:
-        acompletion: An override for ``litellm.acompletion``, used to inject a stub in
-            tests. When ``None``, ``litellm`` is imported lazily on first use so that
-            importing this module never requires ``litellm`` to be installed.
+        acompletion: Override for ``litellm.acompletion`` (a test stub). When ``None``,
+            ``litellm`` is imported lazily on first use, staying an optional dependency.
     """
 
     def __init__(self, acompletion: Any = None) -> None:
@@ -317,11 +271,9 @@ def _extract_text(response: Any) -> str:
 class SemanticGenerator:
     """Fills the ``llm`` fields of structurally generated rows.
 
-    For each entity in :meth:`~sdg.schema.models.Schema.entity_order`, the generator
-    walks that entity's ``llm`` fields in :meth:`~sdg.schema.models.Schema.field_order`
-    so a later ``llm`` field's prompt can reference an earlier ``llm`` field's value.
-    Rows within a batch are filled concurrently under a shared semaphore; batches are
-    yielded in order so the pipeline can stream.
+    Walks each entity's ``llm`` fields in ``field_order`` so a later field can reference an
+    earlier one. Rows in a batch are filled concurrently under a shared semaphore; batches
+    are yielded in order so the pipeline can stream.
 
     Attributes:
         schema: The validated schema being generated.
@@ -353,18 +305,13 @@ class SemanticGenerator:
         structural: GeneratedData,
         on_row_filled: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> GeneratedData:
-        """Fill every ``llm`` field of every row and return the completed data.
-
-        Rows are filled in place, so the returned mapping holds the same row objects
-        that were passed in (row identity is preserved).
+        """Fill every ``llm`` field of every row in place and return the same mapping.
 
         Args:
-            structural: The structural output ``{entity: [row, ...]}`` with ``llm``
-                fields still ``None``.
-            on_row_filled: Optional callback invoked with ``(entity_name, row)`` each time
-                a row's ``llm`` fields finish, so a caller can report generation progress
-                as it happens rather than only per batch. Not called for structural-only
-                entities (they have no ``llm`` fields to fill).
+            structural: The structural output ``{entity: [row, ...]}`` with ``llm`` fields
+                still ``None``.
+            on_row_filled: Optional callback ``(entity_name, row)`` per completed row, for
+                progress. Not called for structural-only entities.
 
         Returns:
             The same mapping with every ``llm`` field filled.
@@ -382,15 +329,13 @@ class SemanticGenerator:
         batch_size: int | None = None,
         on_row_filled: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> AsyncIterator[tuple[str, list[dict[str, Any]]]]:
-        """Yield ``(entity_name, batch)`` pairs as each batch's ``llm`` fields fill.
+        """Yield ``(entity_name, batch)`` pairs as each batch's ``llm`` fields fill in place.
 
-        Entities are yielded in dependency-first order (matching the structural
-        generator). Rows are filled in place; each yielded batch holds the same row
-        objects present in ``structural``.
+        Entities in dependency-first order.
 
         Args:
             structural: The structural output to complete.
-            batch_size: Maximum rows per yielded batch. ``None`` yields one batch per
+            batch_size: Maximum rows per yielded batch; ``None`` yields one batch per
                 entity. Must be positive when provided.
 
         Yields:
@@ -441,8 +386,7 @@ class SemanticGenerator:
     ) -> dict[str, dict[Any, dict[str, Any]]]:
         """Build the identifying-value index used to resolve relation targets.
 
-        Exposed so curation can build the index once per batch and reuse it across
-        per-field regeneration and consistency checks.
+        Exposed so curation can build it once per batch and reuse it.
 
         Args:
             structural: The structural view to index (entities to their rows).
@@ -474,31 +418,19 @@ class SemanticGenerator:
     ) -> str:
         """Regenerate a single ``llm`` field of one row in place and return its value.
 
-        This is the curation retry path: when a field's value is rejected, only that
-        field is regenerated (its structural context is unchanged), reusing the same
-        provider retry/fallback machinery as bulk generation. The row is mutated in
-        place, mirroring :meth:`generate_all`.
-
-        Because this method is only ever the *regeneration* of an already-rejected value,
-        it escalates sampling temperature (:meth:`LLMGenerationConfig.temperature_for_retry`)
-        and injects the actual rejected text(s) as negative context. Both counter a
-        low-temperature model that would otherwise re-emit byte-identical output every
-        attempt and burn the whole retry budget. This is deliberately independent of
-        *which* curation gate rejected the value — the model is simply shown what already
-        failed and asked for something meaningfully different.
+        The curation retry path: only this field is regenerated (structural context
+        unchanged), reusing the bulk retry/fallback machinery. It escalates temperature
+        (:meth:`LLMGenerationConfig.temperature_for_retry`) and injects the rejected
+        text(s) as negative context so a low-temperature model does not re-emit them.
 
         Args:
             entity_name: The entity the row belongs to.
             row: The row whose field is regenerated (mutated in place).
             field_name: The ``llm`` field to regenerate.
-            related_rows: The row's resolved relation targets (from
-                :meth:`related_rows`), used to build the prompt.
-            attempt: The 1-based regeneration attempt number (``1`` for the first
-                regeneration). Drives how far the temperature is escalated.
-            rejected_values: The field's previously rejected value(s), oldest first,
-                appended to the prompt as negative context so the model can avoid them.
-            rejection_reason: The reason the most recent attempt was rejected, surfaced
-                to the model alongside the rejected text(s).
+            related_rows: The row's resolved relation targets (from :meth:`related_rows`).
+            attempt: 1-based regeneration attempt number, driving temperature escalation.
+            rejected_values: Previously rejected value(s), oldest first, as negative context.
+            rejection_reason: Why the most recent attempt was rejected.
 
         Returns:
             The freshly generated value (also written to ``row[field_name]``).
@@ -526,11 +458,7 @@ class SemanticGenerator:
     # -- internal helpers -------------------------------------------------
 
     def _build_indexes(self, structural: GeneratedData) -> dict[str, dict[Any, dict[str, Any]]]:
-        """Index each entity's rows by identifying value for relation resolution.
-
-        The identifying value is the first declared field of the entity — the same
-        convention the structural generator uses to store foreign keys.
-        """
+        """Index each entity's rows by identifying value (its first declared field)."""
         indexes: dict[str, dict[Any, dict[str, Any]]] = {}
         for ename, entity in self.schema.entities.items():
             id_field = next(iter(entity.fields))
@@ -586,9 +514,8 @@ class SemanticGenerator:
         """Generate one field, retrying each provider then falling back in order.
 
         Args:
-            temperature: Overrides ``config.temperature`` for this call. Used by the
-                regeneration path to escalate temperature per retry; ``None`` keeps the
-                configured baseline (the bulk-generation behaviour).
+            temperature: Overrides ``config.temperature`` for this call; ``None`` keeps
+                the baseline (bulk-generation behaviour).
         """
         attempts: list[ProviderAttempt] = []
         for spec in self.config.provider_chain():
@@ -613,14 +540,11 @@ class SemanticGenerator:
     ) -> str:
         """Call one provider, retrying with exponential backoff up to ``max_retries``.
 
-        Every field generation passes through here — the bulk path via :meth:`_fill_row`
-        and the curation retry path via :meth:`regenerate_field` — so attaching
-        ``_FIELD_GENERATION_SYSTEM_PROMPT`` at this one point covers both without
-        duplicating it at either call site.
+        Every field generation passes through here, so ``_FIELD_GENERATION_SYSTEM_PROMPT``
+        is attached at this one point for both the bulk and regeneration paths.
 
         Args:
-            temperature: Sampling temperature for this call; ``None`` uses the configured
-                baseline. The regeneration path passes an escalated value here.
+            temperature: Sampling temperature for this call; ``None`` uses the baseline.
         """
         effective_temperature = (
             temperature if temperature is not None else self.config.temperature

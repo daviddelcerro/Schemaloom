@@ -1,9 +1,7 @@
 """Tests for the ``GET /schema/dsl`` DSL-catalog endpoint (:mod:`sdg.interfaces.api`).
 
-The endpoint introspects the real field models in :mod:`sdg.schema.models`, so these
-tests assert the response reflects those models by construction: they would fail if a
-rule type were added, removed, or renamed and the introspection silently broke, rather
-than passing on a hand-maintained copy that had gone stale.
+The endpoint introspects the real field models, so these tests assert the response
+reflects those models by construction (they fail if a rule type drifts from the catalog).
 """
 
 from __future__ import annotations
@@ -28,11 +26,7 @@ def _field(tag_body: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def test_catalog_tags_match_the_real_discriminated_union() -> None:
-    """The catalog's tag set is exactly the union's tag set — no more, no less.
-
-    This is the anti-drift guard: rename or drop a tagged rule model in schema.models
-    and this assertion fails, because both sides derive from the same union.
-    """
+    """The catalog's tag set is exactly the union's tag set (the anti-drift guard)."""
     body = _catalog()
     union_type, _discriminator = get_args(FieldDef)
     expected_tags = {get_args(member)[1].tag for member in get_args(union_type)}

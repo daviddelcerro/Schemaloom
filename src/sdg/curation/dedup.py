@@ -1,22 +1,13 @@
 """Embedding-based semantic de-duplication of generated ``llm`` field values.
 
-Two rows can be structurally distinct yet carry near-identical free text (a model
-re-phrasing the same sentence, or emitting the same templated boilerplate). Exact
-string matching misses these; embedding cosine similarity catches them.
+Catches near-identical free text that exact matching misses, via cosine similarity.
+Similarity is compared only within the same ``(entity, field)`` (unrelated fields must
+not cross-suppress). The embedding model is injected (default: ``sentence-transformers``
+``all-MiniLM-L6-v2``; tests use a stub).
 
-Similarity is only ever compared within the same ``(entity, field)``: two different
-fields that happen to read alike (e.g. a ``subject`` and a ``summary``) must never
-suppress each other. The in-memory store is keyed by ``(entity, field)``.
-
-The embedding model is injected through the :class:`EmbeddingModel` protocol: the
-default is ``sentence-transformers`` with ``all-MiniLM-L6-v2`` (configurable), and
-tests pass a lightweight stub so the suite stays offline and fast.
-
-Accepted embeddings are held in memory for the whole run, and each new value is
-compared against every prior accepted value for its ``(entity, field)`` — an O(n)
-scan. That is fine for the dataset sizes this tool targets; a very large run would
-want an approximate-nearest-neighbour index (e.g. FAISS/hnswlib) behind this same
-interface, which is not built here.
+Each new value is compared against every prior accepted value for its ``(entity, field)``
+— an O(n) scan, fine for the target sizes; a very large run would want an ANN index
+behind this interface.
 """
 
 from __future__ import annotations
@@ -34,11 +25,10 @@ _NORM_EPSILON = 1e-12
 
 @runtime_checkable
 class EmbeddingModel(Protocol):
-    """The single interface embedding-based curation goes through.
+    """The interface embedding-based curation goes through.
 
-    Compatible with ``sentence_transformers.SentenceTransformer`` (whose ``encode``
-    accepts a list of strings and returns a 2-D array), so the real model satisfies
-    it without adaptation while tests can pass any stub with the same shape.
+    Compatible with ``sentence_transformers.SentenceTransformer`` (its ``encode`` takes a
+    list of strings and returns a 2-D array), so the real model and a test stub both fit.
     """
 
     def encode(self, texts: list[str]) -> np.ndarray:
@@ -47,11 +37,7 @@ class EmbeddingModel(Protocol):
 
 
 class _LazySentenceTransformer:
-    """Loads a ``sentence-transformers`` model on first use.
-
-    Importing this module must not require ``sentence-transformers`` to be installed
-    or download any weights; both happen only when an embedding is actually needed.
-    """
+    """Loads a ``sentence-transformers`` model on first use (never at import)."""
 
     def __init__(self, model_name: str) -> None:
         self._model_name = model_name
@@ -130,12 +116,9 @@ class SemanticDeduplicator:
         """Build a deduplicator.
 
         Args:
-            model: The embedding model to use. ``None`` builds the default lazily-
-                loaded ``sentence-transformers`` model; tests inject a stub.
-            model_name: Model identifier for the default model (ignored when ``model``
-                is provided).
-            threshold: Cosine similarity above which a value counts as a duplicate.
-                Must lie in ``[0.0, 1.0]``.
+            model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
+            model_name: Identifier for the default model (ignored when ``model`` is given).
+            threshold: Cosine similarity in ``[0.0, 1.0]`` above which a value is a duplicate.
 
         Raises:
             ValueError: If ``threshold`` is outside ``[0.0, 1.0]``.
@@ -150,9 +133,8 @@ class SemanticDeduplicator:
     def check(self, entity: str, field: str, value: str) -> DedupResult:
         """Check ``value`` against accepted values for ``(entity, field)`` only.
 
-        This does not record the value; the caller registers it via :meth:`register`
-        only after the whole row has passed every curation gate, so a value that is
-        later rejected never poisons the store.
+        Does not record the value; the caller :meth:`register`s it only after the whole
+        row passes every gate, so a later-rejected value never poisons the store.
 
         Args:
             entity: The entity the value belongs to.

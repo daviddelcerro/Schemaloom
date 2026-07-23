@@ -1,9 +1,4 @@
-"""Tests for the semantic (LLM) generation layer.
-
-Every LLM call is mocked: no network access and no API keys are ever involved.
-Coroutines are driven with ``asyncio.run`` (the project does not depend on a pytest
-asyncio plugin).
-"""
+"""Tests for the semantic (LLM) generation layer; every LLM call is mocked."""
 
 from __future__ import annotations
 

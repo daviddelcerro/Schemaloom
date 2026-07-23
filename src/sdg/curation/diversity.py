@@ -1,17 +1,9 @@
 """Batch-level diversity metrics for a set of accepted ``llm`` values.
 
-Where dedup catches *pairs* of near-identical values, diversity measures how alike a
-whole batch is, catching a bland, repetitive batch in which no two rows are close
-enough to be duplicates. It is a reporting signal only: it never discards rows. It
-runs per ``(entity, field)`` batch and its metrics always land in the run summary.
-
-It computes pairwise cosine similarity over the batch's unit-normalised embeddings
-and reports the mean and median of the upper triangle (each unordered pair once,
-self-pairs excluded). A batch is flagged low-diversity when the mean pairwise
-similarity exceeds a configurable threshold.
-
-The embedding model is injected via the :class:`~sdg.curation.dedup.EmbeddingModel`
-protocol dedup uses, so tests share one lightweight stub and stay offline.
+Where dedup catches near-identical *pairs*, this measures how alike a whole batch is. It
+is reporting-only (never discards rows): the mean/median pairwise cosine similarity over
+the batch's unit-normalised embeddings, flagged low-diversity above a threshold. The
+embedding model is injected (the same protocol dedup uses) so tests stay offline.
 """
 
 from __future__ import annotations
@@ -67,12 +59,9 @@ class DiversityAnalyzer:
         """Build a diversity analyzer.
 
         Args:
-            model: The embedding model to use. ``None`` builds the default lazily-
-                loaded ``sentence-transformers`` model; tests inject a stub.
-            model_name: Model identifier for the default model (ignored when ``model``
-                is provided).
-            threshold: Mean pairwise similarity above which the batch is flagged
-                low-diversity. Must lie in ``[0.0, 1.0]``.
+            model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
+            model_name: Identifier for the default model (ignored when ``model`` is given).
+            threshold: Mean pairwise similarity in ``[0.0, 1.0]`` above which a batch is flagged.
 
         Raises:
             ValueError: If ``threshold`` is outside ``[0.0, 1.0]``.
@@ -83,10 +72,7 @@ class DiversityAnalyzer:
         self.threshold = threshold
 
     def analyze(self, entity: str, field: str, values: list[str]) -> DiversityMetrics:
-        """Compute diversity metrics for one batch of values.
-
-        A batch of fewer than two values has no pair to compare, so it reports zero
-        similarity and is never flagged.
+        """Compute diversity metrics for one batch (fewer than two values reports zero).
 
         Args:
             entity: The entity the batch belongs to.

@@ -1,9 +1,4 @@
-"""Unit tests for batch-level diversity metrics.
-
-The embedding model is a hand-built stub so the tests are deterministic and offline.
-Homogeneous and varied batches are crafted from fixed vectors to assert the flag and
-the reported metrics without a real model download.
-"""
+"""Unit tests for batch-level diversity metrics, via a fixed-vector stub model."""
 
 from __future__ import annotations
 

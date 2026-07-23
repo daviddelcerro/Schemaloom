@@ -1,9 +1,4 @@
-"""Tests for the CSV exporter.
-
-Cover the guarantees the pipeline relies on: the header is written once from the first
-row's keys, batches accumulate, datetimes become ISO strings, nested values become JSON
-strings (CSV has no other representation), and close is idempotent.
-"""
+"""Tests for the CSV exporter: header once, batches accumulate, datetimes/nested values encode."""
 
 from __future__ import annotations
 

@@ -1,37 +1,21 @@
 """Init-run lifecycle: async schema-drafting jobs, state, progress events.
 
-The sibling of :mod:`sdg.runs`, for the other long-running job in this project: drafting a
-schema from a natural-language description (:func:`sdg.schema_init.draft_schema`). Same
-shape, same guarantees, deliberately *not* the same manager — a :class:`~sdg.runs.Run`
-carries an output directory, exported files, and per-entity row counts, none of which mean
-anything for a schema draft. Forcing both into one type would make every field optional and
-every consumer defensive.
+The sibling of :mod:`sdg.runs` for the other long-running job — drafting a schema from a
+description (:func:`sdg.schema_init.draft_schema`). Deliberately not the same manager: a
+:class:`~sdg.runs.Run` carries output files and row counts that mean nothing for a draft.
 
-Design in brief:
+- :class:`InitRunManager` holds init runs in memory, per process (same persistence non-goal).
+- The drafting loop is already a coroutine, so it runs directly on the event loop with no
+  worker thread.
+- Progress fans out through the shared :class:`~sdg._events.EventBus`, one queue per
+  subscriber, ending with the terminal :data:`InitEventType.INIT_COMPLETED`.
+- Every event is also retained and replayed to each new subscriber, since the loop starts
+  the instant the run is created and the event count is small and bounded
+  (``2 * max_attempts + 1``) — unlike a generation run's unbounded row events.
+- Exhausting the attempt budget is not a failure: the run is ``completed`` with
+  ``valid: false`` and the last draft plus errors. ``failed`` is reserved for a crash.
 
-- :class:`InitRunManager` holds init runs **in memory, per process**, exactly as
-  :class:`~sdg.runs.RunManager` holds generation runs. Persistence across restarts is the
-  same explicit non-goal.
-- An init run executes as an :mod:`asyncio` task. Unlike the generation pipeline (which is
-  synchronous and needs a worker thread), the drafting loop is already a coroutine whose
-  only blocking work is the provider call, so it runs directly on the event loop and
-  publishes its events without a thread hop.
-- Progress is fanned out through the shared :class:`~sdg._events.EventBus`: one queue per
-  subscriber, so concurrent subscribers never steal each other's events. The stream always
-  ends with the terminal :data:`InitEventType.INIT_COMPLETED` event.
-- Every event is also **retained and replayed** to each new subscriber, so a client that
-  subscribes after ``POST /schema/init`` has returned still sees attempt 1 from its start.
-  This differs from :class:`~sdg.runs.RunManager` on purpose: a generation run emits an
-  unbounded number of row events (retaining them all would be a memory leak), while an init
-  run emits at most ``2 * max_attempts + 1`` — small, bounded, and useless if the first one
-  is missed, since the loop starts drafting the instant the run is created.
-- Exhausting the attempt budget without a valid schema is **not** a failure: the run is
-  ``completed`` with ``valid: false`` and carries the last draft plus its errors — mirroring
-  how a cancelled generation run still returns its partial summary. ``failed`` is reserved
-  for an actual crash (typically the provider raising).
-
-Secrets: nothing here accepts, stores, logs, or echoes a provider API key. The provider is a
-plain name; ``litellm`` reads credentials from its standard environment variables downstream.
+Secrets: nothing here accepts, stores, logs, or echoes a provider API key.
 """
 
 from __future__ import annotations
@@ -47,8 +31,7 @@ from typing import Any, Awaitable, Callable, Optional
 from ._events import EventBus, ProgressEvent
 from .schema_init import SchemaDraftResult, SchemaInitConfig, draft_schema
 
-# The drafting function's shape, so tests (and any alternative driver) can inject a stub
-# without importing FastAPI or hitting a real provider.
+# The drafting function's shape, so tests can inject a stub.
 SchemaDrafter = Callable[..., Awaitable[SchemaDraftResult]]
 
 
@@ -61,10 +44,8 @@ class InitRunStatus(str, Enum):
     """Lifecycle state of an init run.
 
     ``pending`` -> ``running`` -> one of ``completed`` / ``failed`` / ``cancelled``.
-
-    ``completed`` means the loop ran to a conclusion — *including* the conclusion "no valid
-    schema within the attempt budget", which is reported as ``valid: false``, not as a
-    failure. ``failed`` means the loop itself crashed (e.g. the provider raised).
+    ``completed`` includes "no valid schema within the budget" (``valid: false``); ``failed``
+    means the loop itself crashed.
     """
 
     PENDING = "pending"
@@ -82,10 +63,8 @@ class InitRunStatus(str, Enum):
 class InitEventType(str, Enum):
     """The kinds of event an init run publishes.
 
-    ``ATTEMPT_STARTED`` and ``ATTEMPT_RESULT`` originate in the drafting loop (see
-    :mod:`sdg.schema_init`) and are mapped through unchanged. ``INIT_COMPLETED`` is owned by
-    :class:`InitRunManager` and is always the final event, so a subscriber knows to stop
-    listening.
+    ``ATTEMPT_STARTED``/``ATTEMPT_RESULT`` originate in the drafting loop and map through
+    unchanged; ``INIT_COMPLETED`` is owned by :class:`InitRunManager` and is always final.
     """
 
     ATTEMPT_STARTED = "attempt_started"
@@ -95,10 +74,7 @@ class InitEventType(str, Enum):
 
 @dataclass(frozen=True)
 class InitEvent:
-    """One progress or lifecycle event for an init run.
-
-    Mirrors :class:`sdg.runs.RunEvent` exactly, so the SSE endpoint frames both streams the
-    same way.
+    """One progress or lifecycle event for an init run (mirrors :class:`sdg.runs.RunEvent`).
 
     Attributes:
         event_type: The event kind.
@@ -131,9 +107,8 @@ class InitRun:
         created_at: When the run was registered.
         started_at: When execution began (``None`` until running).
         finished_at: When execution ended (``None`` until terminal).
-        result: The loop's own :class:`~sdg.schema_init.SchemaDraftResult`, reused verbatim.
-            Present on every ``completed`` run — including one that never reached a valid
-            schema, which carries its last draft and that draft's errors.
+        result: The loop's :class:`~sdg.schema_init.SchemaDraftResult`; present on every
+            ``completed`` run, including one that never reached a valid schema.
         error: The crash message when ``status`` is ``failed``; otherwise ``None``.
     """
 
@@ -149,13 +124,10 @@ class InitRun:
 
 
 class InitRunManager:
-    """In-memory registry and scheduler for schema-drafting runs.
-
-    Cross-restart persistence is an **explicit non-goal**, as it is for
-    :class:`~sdg.runs.RunManager`: init runs live only in this process's memory.
+    """In-memory registry and scheduler for schema-drafting runs (persistence is a non-goal).
 
     The drafting function is injected (defaulting to the real one) so tests can drive the
-    full lifecycle with a stub — no network, no provider, no FastAPI.
+    full lifecycle with a stub.
     """
 
     def __init__(self, *, drafter: SchemaDrafter = draft_schema) -> None:
@@ -163,13 +135,12 @@ class InitRunManager:
 
         Args:
             drafter: The coroutine each run awaits. Defaults to
-                :func:`sdg.schema_init.draft_schema`; tests inject a stub of the same shape.
+                :func:`sdg.schema_init.draft_schema`; tests inject a stub.
         """
         self._drafter = drafter
         self._runs: dict[str, InitRun] = {}
         self._buses: dict[str, EventBus[InitEvent]] = {}
-        # Every event this run has published, in order, replayed to each new subscriber.
-        # Bounded by the attempt budget (see the module docstring).
+        # Every event published, in order, replayed to each new subscriber (budget-bounded).
         self._history: dict[str, list[InitEvent]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
@@ -188,9 +159,7 @@ class InitRunManager:
     def start(self, description: str, config: SchemaInitConfig) -> InitRun:
         """Register a pending init run and schedule it, returning immediately.
 
-        Must be called from within a running event loop (the async interfaces satisfy
-        this). The returned run is ``pending``; it transitions to ``running`` as soon as its
-        task starts.
+        Must be called from within a running event loop.
 
         Args:
             description: The natural-language description to draft a schema from.
@@ -220,15 +189,12 @@ class InitRunManager:
         self._buses[run_id].publish(event)
 
     async def subscribe(self, init_id: str) -> AsyncIterator[InitEvent]:
-        """Yield an init run's **complete** event stream, from its first event.
+        """Yield an init run's complete event stream, from its first event.
 
-        Unlike :meth:`sdg.runs.RunManager.subscribe`, this replays what the run has already
-        published before following it live: the drafting loop starts the moment the run is
-        created, so a subscriber that arrives one HTTP round-trip later would otherwise miss
-        the first attempt entirely. Each call gets its own queue, so concurrent subscribers
-        receive the full stream independently. The stream always ends after the terminal
-        :data:`InitEventType.INIT_COMPLETED` event — including for a run that finished before
-        anyone subscribed, which therefore learns the outcome instead of hanging.
+        Unlike :meth:`sdg.runs.RunManager.subscribe`, this replays already-published events
+        before following live, since the loop starts before a subscriber can arrive. Each
+        call gets its own queue; the stream always ends after the terminal
+        :data:`InitEventType.INIT_COMPLETED`, even for an already-finished run.
 
         Args:
             init_id: The init run to observe.
@@ -246,9 +212,8 @@ class InitRunManager:
 
         queue = bus.subscribe()
         try:
-            # Register the queue *before* snapshotting the history: an event published in
-            # between lands in both, and is de-duplicated by identity below. The reverse
-            # order would let such an event fall through the gap and be lost.
+            # Register the queue before snapshotting history: an event landing in between
+            # appears in both and is de-duplicated by identity below (reverse order loses it).
             replayed: set[int] = set()
             for event in list(self._history[init_id]):
                 replayed.add(id(event))
@@ -273,14 +238,12 @@ class InitRunManager:
         run.started_at = _now()
 
         def emit(event: ProgressEvent) -> None:
-            # The loop runs on this event loop (no worker thread), so a direct publish is
-            # correct here — unlike the generation pipeline, which must bridge from a thread.
+            # The loop runs on this event loop, so a direct publish is correct (no thread hop).
             self._publish(run.id, InitEvent(InitEventType(event.event_type), _now(), event.payload))
 
         try:
             run.result = await self._drafter(run.description, run.config, progress=emit)
-            # An exhausted budget is still a completed loop: the result carries valid=False
-            # plus the last draft and its errors. Only a crash is a failure.
+            # An exhausted budget is still a completed loop (valid=False); only a crash fails.
             run.status = InitRunStatus.COMPLETED
         except asyncio.CancelledError:
             run.status = InitRunStatus.CANCELLED

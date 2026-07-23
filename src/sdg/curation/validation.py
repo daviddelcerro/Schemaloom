@@ -1,27 +1,10 @@
 """Cheap, synchronous schema-compliance checks on a generated ``llm`` field value.
 
-Pure string inspection: no embeddings and no network. Each check returns a
-:class:`ValidationResult` carrying a specific reason string (not just a boolean); the
-reason is what the run summary reports and what drives regeneration decisions.
-
-The checks:
-
-- **Non-empty / length.** A value must be present, non-blank, and within a
-  configurable maximum length.
-- **Single-line.** A field the schema marks ``single_line`` must not contain a
-  literal newline (a chat-tuned model asked for a "subject" line will sometimes pad
-  it with embedded line breaks).
-- **No chat meta-commentary.** Chat-tuned models leak conversational preambles
-  ("Sure! Here's ...", "I can help you with that", ...).
-- **No unfilled template placeholders.** A model told to invent details sometimes
-  leaves a fill-in-the-blank token behind ("[Project Name]", "[Date]").
-- **No markdown artifacts.** A plain-text field should not open with bold markers
-  ("**Subject:**", "**Label:**").
-- **No trailing meta-commentary.** A model sometimes appends reflective text about
-  the email itself after the signature ("Note: ...", "Let me know if you'd like ...").
-
-Each leak family is matched against its own extensible list of regex patterns, so
-new leak shapes are added in one place per family.
+Pure string inspection (no embeddings, no network). Each check returns a
+:class:`ValidationResult` with a specific reason string that feeds the run summary and
+regeneration. Checks: non-empty/length, single-line (when flagged), and four families of
+chat-model leaks — meta-commentary preambles, unfilled ``[placeholders]``, markdown
+artifacts, and trailing self-commentary — each an injectable regex list.
 """
 
 from __future__ import annotations
@@ -114,21 +97,15 @@ class FieldValidator:
     ) -> None:
         """Build a validator.
 
+        Each ``*_patterns`` argument overrides its leak family's ``DEFAULT_*`` list;
+        ``None`` uses the default. All patterns are compiled case-insensitively.
+
         Args:
             max_length: Maximum allowed value length in characters. Must be positive.
-            meta_commentary_patterns: Override for the leak-preamble source patterns.
-                ``None`` uses :data:`DEFAULT_META_COMMENTARY_PATTERNS`. Each entry is
-                anchored at the start and compiled case-insensitively.
-            placeholder_patterns: Override for the unfilled-placeholder patterns.
-                ``None`` uses :data:`DEFAULT_PLACEHOLDER_PATTERNS`. Each entry is
-                searched anywhere in the value and compiled case-insensitively.
-            markdown_artifact_patterns: Override for the markdown-artifact patterns.
-                ``None`` uses :data:`DEFAULT_MARKDOWN_ARTIFACT_PATTERNS`. Each entry
-                is anchored at the start and compiled case-insensitively.
-            trailing_commentary_patterns: Override for the trailing-commentary
-                patterns. ``None`` uses :data:`DEFAULT_TRAILING_COMMENTARY_PATTERNS`.
-                Each entry is searched anywhere in the value and compiled
-                case-insensitively.
+            meta_commentary_patterns: Start-anchored leak-preamble patterns.
+            placeholder_patterns: Unfilled-placeholder patterns (searched anywhere).
+            markdown_artifact_patterns: Start-anchored markdown-artifact patterns.
+            trailing_commentary_patterns: Trailing-commentary patterns (searched anywhere).
 
         Raises:
             ValueError: If ``max_length`` is not positive.
@@ -158,37 +135,24 @@ class FieldValidator:
         *,
         prefix: bool,
     ) -> list[re.Pattern[str]]:
-        """Compile a leak-pattern family, case-insensitively.
+        """Compile a leak-pattern family case-insensitively.
 
-        Args:
-            override: Caller-supplied source patterns, or ``None`` for the default.
-            default: The module default used when ``override`` is ``None``.
-            prefix: When true, prepend the shared leading-quote/whitespace prefix so
-                start-anchored ``match`` calls tolerate quoting; when false, compile
-                the source as-is (used by families matched anywhere with ``search``).
-
-        Returns:
-            The compiled patterns in source order.
+        ``prefix=True`` prepends the shared leading-quote prefix so start-anchored
+        ``match`` calls tolerate quoting; ``False`` compiles as-is (for ``search``).
         """
         sources = list(override) if override is not None else list(default)
         head = _META_PREFIX if prefix else ""
         return [re.compile(head + src, re.IGNORECASE) for src in sources]
 
     def validate(self, value: object, *, single_line: bool = False) -> ValidationResult:
-        """Validate one generated field value.
-
-        Checks run cheapest-first and short-circuit on the first failure so the reason
-        names the single most fundamental problem.
+        """Validate one generated field value (cheapest checks first, short-circuiting).
 
         Args:
-            value: The generated value. Anything that is not a non-blank string fails
-                the emptiness check.
-            single_line: When true, a literal newline in the value is rejected. Comes
-                from the field's ``single_line`` schema flag.
+            value: The generated value; anything not a non-blank string fails the check.
+            single_line: When true, reject a literal newline (the field's schema flag).
 
         Returns:
-            A :class:`ValidationResult`; on failure its ``reason`` is specific enough
-            to appear unedited in the run summary.
+            A :class:`ValidationResult`; its ``reason`` is specific enough for the summary.
         """
         if not isinstance(value, str) or not value.strip():
             return _failed("value is empty or blank")

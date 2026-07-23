@@ -1,9 +1,4 @@
-"""Unit tests for the cheap field-validation gate.
-
-One test per rule, with hand-built passing and failing values, so a regression in
-any single rule is pinpointed without relying on the end-to-end pipeline (where
-regeneration would mask it).
-"""
+"""Unit tests for the cheap field-validation gate, one test per rule."""
 
 from __future__ import annotations
 

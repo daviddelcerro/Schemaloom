@@ -1,15 +1,9 @@
-"""End-to-end tests for the full pipeline, including the curation stage.
+"""End-to-end tests for the full pipeline, including curation.
 
-The LLM provider is always a stub — no network, no API keys. The embedding model is
-also stubbed (:class:`_HashEmbeddingModel`): it maps each distinct string to its own
-orthogonal one-hot vector, so semantic dedup/diversity behave as *exact*-match here.
-That keeps the pipeline deterministic and offline while still exercising the real
-curation control flow (validation, dedup, consistency, regeneration, discard).
-
-The fixture schema mirrors ``examples/schemas/emails.yaml``: a structural-only target
-entity (``user``) and a leaf entity (``post``) with the ``llm`` ``body`` field and a
-relation into the target. ``body``'s prompt embeds the unique ``post_id`` so distinct
-posts produce distinct text (no spurious dedup collisions on the happy path).
+Both the LLM provider and the embedding model are stubbed (the latter to exact-match
+one-hot vectors), so the real curation control flow runs deterministically and offline.
+The fixture schema is a structural-only ``user`` and an ``llm``-bearing ``post`` that
+relates into it, with ``post_id`` in the prompt so distinct posts produce distinct text.
 """
 
 from __future__ import annotations
@@ -68,12 +62,7 @@ _STRUCTURAL_FIELDS = {
 
 
 class _HashEmbeddingModel:
-    """Maps each distinct string to its own orthogonal one-hot vector.
-
-    Identical strings collide (cosine 1.0); distinct strings are orthogonal (cosine
-    0.0). This makes embedding-based curation behave as exact-match, which is what the
-    deterministic pipeline assertions rely on.
-    """
+    """Maps each distinct string to its own orthogonal one-hot vector (exact-match curation)."""
 
     _DIM = 512
 
@@ -110,15 +99,10 @@ class GenericProvider:
 
 
 class MetaThenCleanProvider:
-    """Leaks chat meta-commentary on the initial fill, then answers clean on regeneration.
+    """Leaks meta-commentary on the initial fill, then answers clean on regeneration.
 
-    The first fill of a field trips the validation gate; the single-field regeneration
-    then returns clean text, so the row is accepted after exactly one retry. Regeneration
-    is detected by the rejected-attempt negative context the pipeline appends to the retry
-    prompt (``"Rejected attempt"``), not by prompt identity — the retry prompt now carries
-    that extra block. The clean answer echoes only the original interpolated template (the
-    text before the negative-context block), so it stays distinct per post. ``calls``
-    records every provider invocation for assertion.
+    Regeneration is detected by the ``"Rejected attempt"`` negative-context block; the clean
+    answer echoes only the original interpolated template, so it stays distinct per post.
     """
 
     def __init__(self) -> None:
@@ -143,8 +127,7 @@ def _config(max_retries: int = 0) -> LLMGenerationConfig:
 
 def _write_schema(tmp_path: Path) -> Path:
     path = tmp_path / "schema.yaml"
-    # sort_keys=False preserves field declaration order, which the FK convention
-    # (identifying value = first declared field) depends on.
+    # sort_keys=False preserves field declaration order, which the FK convention depends on.
     path.write_text(yaml.safe_dump(_SCHEMA, sort_keys=False), encoding="utf-8")
     return path
 
@@ -348,13 +331,7 @@ def _write_single_post_schema(tmp_path: Path) -> Path:
 def test_permanent_consistency_failure_discards_after_exactly_max_retries(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """A gate that always fails must regenerate exactly ``max_retries`` times, then stop.
-
-    The value passes validation and dedup (EchoProvider returns clean, distinct text)
-    but a forced-failing consistency gate rejects it every time, so the retry budget is
-    the only thing that bounds the loop. With a single post and ``max_retries=2`` the
-    spy count is unambiguous: 2 regenerations (not 3, not unbounded), then discard.
-    """
+    """A gate that always fails must regenerate exactly ``max_retries`` times, then stop."""
     schema_path = _write_single_post_schema(tmp_path)
     out_dir = tmp_path / "out"
     model = _HashEmbeddingModel()

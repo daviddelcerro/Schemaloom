@@ -1,10 +1,4 @@
-"""Unit tests for embedding-based semantic de-duplication.
-
-The embedding model is a hand-built stub mapping known strings to fixed vectors, so
-the tests are deterministic, offline, and fast — no real model download. This lets us
-craft exact near-duplicate and orthogonal relationships and assert the cosine-
-threshold and per-(entity, field) scoping behaviour precisely.
-"""
+"""Unit tests for embedding-based semantic de-duplication, via a fixed-vector stub model."""
 
 from __future__ import annotations
 
@@ -64,10 +58,8 @@ def test_first_value_never_duplicates_itself() -> None:
 
 
 def test_check_does_not_store_its_own_value() -> None:
-    # check() must be pure: it may never register the value it is checking. A
-    # self-comparison bug (eagerly storing before comparing) would make the *next*
-    # check of the same value report an exact 1.000 self-match. Re-checking the
-    # identical value without an intervening register() proves the store stayed empty.
+    # check() must be pure: re-checking the same value without register() must stay 0.0
+    # (a store-before-compare bug would report a 1.000 self-match).
     dedup = _dedup()
     first = dedup.check("post", "body", "a1")
     assert not first.is_duplicate
@@ -79,11 +71,8 @@ def test_check_does_not_store_its_own_value() -> None:
 
 
 def test_rejected_attempt_is_not_registered_for_the_next_attempt() -> None:
-    # Mirrors the curation retry path: a first candidate is checked and then rejected
-    # downstream (validation/consistency), so the pipeline never calls register(); a
-    # second candidate is then checked. "a1" and "a2" are near-identical (cosine ~0.99,
-    # above the 0.92 threshold), so if the rejected first attempt had leaked into the
-    # store the second would be flagged. It must not be: only accepted values are stored.
+    # Curation retry path: a rejected first candidate is never register()ed, so the
+    # near-identical second candidate ("a2" vs "a1", ~0.99) must not be flagged.
     dedup = _dedup()
     first = dedup.check("post", "body", "a1")
     assert not first.is_duplicate  # empty store -> clean

@@ -1,16 +1,9 @@
-"""Shared, framework-agnostic progress plumbing: progress events and an event bus.
+"""Shared, framework-agnostic progress plumbing: a progress event and an event bus.
 
-Two things live here because more than one long-running job needs them and neither may
-depend on the other:
-
-- :class:`ProgressEvent` (plus :data:`ProgressEmitter` and :func:`noop_emitter`) — the
-  additive progress signal a *worker* emits. :mod:`sdg.pipeline` (dataset generation) and
-  :mod:`sdg.schema_init` (schema drafting) both emit these; neither imports the other.
-- :class:`EventBus` — the fan-out a *run manager* wraps around those events, one
-  independent queue per subscriber. :mod:`sdg.runs` and :mod:`sdg.init_runs` share it.
-
-Nothing here knows about HTTP, SSE, or any web framework: the bus carries whatever event
-object a manager gives it, and the interface layer decides how to serialise it.
+:class:`ProgressEvent` is the additive signal a worker emits (pipeline and schema_init
+both do, without importing each other). :class:`EventBus` fans those events out to one
+queue per subscriber, for the run managers (runs, init_runs). Nothing here knows about
+HTTP or SSE — the interface layer decides how to serialise.
 """
 
 from __future__ import annotations
@@ -22,25 +15,19 @@ from typing import Any, Callable, Generic, TypeVar
 
 @dataclass(frozen=True)
 class ProgressEvent:
-    """A single, framework-agnostic progress signal emitted by a long-running worker.
-
-    Workers report progress additively through an emitter callback *and* their existing
-    module logging — neither replaces the other. Consumers (the run-lifecycle layer, and
-    through it the API/UI) translate these into their own typed event vocabulary.
+    """A framework-agnostic progress signal emitted by a long-running worker.
 
     Attributes:
-        event_type: The worker's own event-type string (a plain string, not an enum, so a
-            worker module never has to import the run-lifecycle layer to emit progress).
-        payload: JSON-serialisable details for the event (see each emit site for the exact
-            keys per type).
+        event_type: The worker's own event-type string (plain string, not an enum, so a
+            worker never imports the run-lifecycle layer to emit progress).
+        payload: JSON-serialisable details (see each emit site for the keys per type).
     """
 
     event_type: str
     payload: dict[str, Any]
 
 
-# An emitter consumes progress events; the default discards them so the CLI/library paths
-# are completely unaffected by a feature only the API/UI uses.
+# The default emitter discards events, so the CLI/library paths are unaffected.
 ProgressEmitter = Callable[[ProgressEvent], None]
 
 
@@ -52,15 +39,10 @@ EventT = TypeVar("EventT")
 
 
 class EventBus(Generic[EventT]):
-    """Fans one job's events out to every subscriber, without cross-talk.
+    """Fans one job's events out to an independent queue per subscriber, without cross-talk.
 
-    A single bus per job feeds an independent :class:`asyncio.Queue` per subscriber, so
-    concurrent subscribers each receive the full stream. The bus is agnostic about the
-    event type it carries — it never inspects an event — so any manager can reuse it.
-
-    All queue mutation happens on the owning event loop; :meth:`publish_threadsafe` bridges
-    from a worker thread (the generation pipeline runs in one; the schema-init loop does
-    not, and publishes directly).
+    The bus never inspects an event, so any manager can reuse it. All queue mutation runs
+    on the owning loop; :meth:`publish_threadsafe` bridges from a worker thread.
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:

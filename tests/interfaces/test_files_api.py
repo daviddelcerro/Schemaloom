@@ -1,8 +1,7 @@
 """Tests for the run output-file endpoints (``GET /runs/{id}/files[/{filename}]``).
 
-Uses a fake pipeline that writes real files into the run's output directory, then drives
-the endpoints through the HTTP boundary: listing (with ``run_status``), download, unknown
-run, and a path-traversal attempt that must return ``404`` and never the target file.
+A fake pipeline writes real files; the endpoints are driven over HTTP, including a
+path-traversal attempt that must return ``404`` and never the target file.
 """
 
 from __future__ import annotations

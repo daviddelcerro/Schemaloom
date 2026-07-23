@@ -1,18 +1,10 @@
 """A machine-readable catalog of the schema DSL, introspected from the real models.
 
-There is exactly one description of the DSL in this project, and it is not written by
-hand: :func:`dsl_catalog` walks the ``FieldDef`` discriminated union declared in
-:mod:`sdg.schema.models` and reports, per discriminator tag, the model's fields with their
-type, requiredness, and description. Add, rename, or remove a tagged rule model and this
-output changes with it — a transcribed copy could not make that promise.
-
-Two consumers share it, and must keep sharing it:
-
-- ``GET /schema/dsl`` (:mod:`sdg.interfaces.api`), which the web UI's editor reads;
-- the schema-drafting prompt (:mod:`sdg.schema_init`), which teaches an LLM the grammar.
-
-It therefore lives in the schema layer — framework-agnostic, importable without FastAPI —
-rather than inside the API module that first exposed it.
+:func:`dsl_catalog` walks the ``FieldDef`` discriminated union in :mod:`sdg.schema.models`
+and reports, per discriminator tag, each model's fields (type, requiredness, description),
+so it never drifts from the models. Shared by ``GET /schema/dsl`` (the UI editor) and the
+schema-drafting prompt (:mod:`sdg.schema_init`); lives in the schema layer so both can
+import it without FastAPI.
 """
 
 from __future__ import annotations
@@ -25,9 +17,8 @@ from .models import FakerField, FieldDef
 
 __all__ = ["dsl_catalog"]
 
-# Simple, wire-friendly names for the Python types the DSL field models use. bool is
-# checked before int would matter because lookup is by exact type, so ``bool`` maps to
-# "boolean" rather than being mistaken for an integer.
+# Wire-friendly names for the Python types the DSL field models use (lookup is by exact
+# type, so bool maps to "boolean", never mistaken for an integer).
 _TYPE_NAMES: dict[type, str] = {
     str: "string",
     bool: "boolean",
@@ -36,8 +27,7 @@ _TYPE_NAMES: dict[type, str] = {
     datetime: "datetime",
 }
 
-# The only relation constraint grammar the schema loader accepts today. Surfaced here so
-# every consumer has a single source of truth for this fact (see Constraint in .models).
+# The only relation constraint grammar the loader accepts today (see Constraint in .models).
 _CONSTRAINT_GRAMMAR: dict[str, Any] = {
     "supported": ["!= <relation_name>"],
     "note": (
@@ -48,18 +38,16 @@ _CONSTRAINT_GRAMMAR: dict[str, Any] = {
 
 
 def _render_type(annotation: Any) -> str:
-    """Render a pydantic field annotation as a simple, wire-friendly type name.
+    """Render a pydantic annotation as a wire-friendly type name.
 
-    ``Optional[X]`` is unwrapped to ``X``; ``Literal[...]`` reports the type of its
-    members (the DSL literals are all strings, so they render as ``"string"``); any
-    ``list[...]`` renders as ``"list"``. Unknown types fall back to their lowercased
-    class name so the catalog degrades gracefully rather than crashing.
+    ``Optional[X]`` unwraps to ``X``; ``Literal[...]`` reports its members' type; any
+    ``list[...]`` is ``"list"``; unknown types fall back to their lowercased class name.
 
     Args:
         annotation: The ``FieldInfo.annotation`` of a schema field.
 
     Returns:
-        A short type name such as ``"string"``, ``"integer"``, ``"list"``, etc.
+        A short type name such as ``"string"``, ``"integer"``, ``"list"``.
     """
     origin = get_origin(annotation)
     if origin is Union:
@@ -82,16 +70,11 @@ def _render_type(annotation: Any) -> str:
 def _iter_tagged_members(field_def: Any) -> Any:
     """Yield ``(tag, model)`` pairs from the ``FieldDef`` discriminated union.
 
-    Walks the ``Annotated[Union[Annotated[Model, Tag(...)], ...], Discriminator]``
-    structure declared in :mod:`sdg.schema.models`, so the catalog is derived from the
-    real union membership: adding, removing, or renaming a tagged field model changes
-    this output automatically.
-
     Args:
         field_def: The ``FieldDef`` annotated union type.
 
     Yields:
-        Tuples of the discriminator tag string and the pydantic model bound to it.
+        Tuples of the discriminator tag and the pydantic model bound to it.
     """
     union_type, _discriminator = get_args(field_def)
     for member in get_args(union_type):
@@ -102,32 +85,21 @@ def _iter_tagged_members(field_def: Any) -> Any:
 
 @lru_cache(maxsize=1)
 def _catalog() -> dict[str, Any]:
-    """Build the DSL catalog once by introspecting the real schema field models.
-
-    The payload is static per backend build (it depends only on the model definitions,
-    never on request state), so it is computed a single time and memoised.
-
-    Returns:
-        A JSON-serialisable catalog: per discriminator tag, its ordered field list; plus
-        the relation-constraint grammar note.
-    """
+    """Build the DSL catalog once by introspecting the real field models (memoised)."""
     tags: dict[str, Any] = {}
     for tag, model in _iter_tagged_members(FieldDef):
         fields: list[dict[str, Any]] = []
         for name, info in model.model_fields.items():
             entry: dict[str, Any] = {
                 # The alias is the key a user writes in the DSL (e.g. ``from`` for
-                # DerivedRule.from_fields); fall back to the field name otherwise.
+                # DerivedRule.from_fields); fall back to the field name.
                 "name": info.alias or name,
                 "type": _render_type(info.annotation),
                 "required": info.is_required(),
-                # None where phase 1 has not yet added a Field(description=...) — emitted
-                # as null, never fabricated.
                 "description": info.description,
             }
             if model is FakerField and name == "provider":
-                # Provider values are not enumerated here: pulling the live Faker provider
-                # list is deferred to separate future work. Flag it as an open string.
+                # Faker provider values are not enumerated here (open string).
                 entry["closed_list"] = False
             fields.append(entry)
         tags[tag] = {"fields": fields}
@@ -138,12 +110,8 @@ def dsl_catalog() -> dict[str, Any]:
     """Return the DSL catalog: every discriminator tag with its field list.
 
     Returns:
-        A JSON-serialisable mapping with two keys: ``tags`` (per discriminator tag —
-        ``faker``, ``llm``, ``normal``, ``uniform``, ``categorical``,
-        ``datetime_distribution``, ``derived`` — the model's ``fields``, each with
-        ``name``, ``type``, ``required`` and ``description``), and
-        ``constraint_grammar`` (the supported relation-constraint syntax). The payload is
-        static per backend build and memoised; the returned mapping is the shared instance
-        and must be treated as read-only.
+        A JSON-serialisable mapping with ``tags`` (per tag, its ``fields`` — each ``name``,
+        ``type``, ``required``, ``description``) and ``constraint_grammar``. Memoised and
+        shared, so treat it as read-only.
     """
     return _catalog()

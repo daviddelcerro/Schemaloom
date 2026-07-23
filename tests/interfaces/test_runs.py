@@ -1,10 +1,7 @@
 """Tests for the framework-agnostic run lifecycle (:mod:`sdg.runs`).
 
-No FastAPI, no network, no real provider: the pipeline is replaced by an in-process fake
-of the same shape (:class:`_FakePipeline`) that emits real :class:`~sdg.pipeline.
-ProgressEvent`\\ s, honours ``cancel_check`` between batches, and returns a genuine
-:class:`~sdg.pipeline.GenerationSummary`. Coroutines are driven with :func:`asyncio.run`
-(the project depends on no pytest-asyncio plugin), matching the generator tests.
+The pipeline is replaced by an in-process :class:`_FakePipeline` that emits real progress
+events, honours ``cancel_check``, and returns a genuine summary.
 """
 
 from __future__ import annotations
@@ -36,10 +33,9 @@ def _summary(output_dir: Path, requested: int, delivered: int) -> GenerationSumm
 class _FakePipeline:
     """A stand-in for ``generate_dataset`` with controllable timing and cancellation.
 
-    It "processes" ``batches`` batches of 3 rows each, emitting one accepted-row event and
-    one batch-progress event per batch, sleeping ``per_batch_sleep`` between them so a test
-    can interleave a cancel. If ``block`` is given, the final return waits on it (while
-    still polling ``cancel_check``) so a test can observe the ``running`` state.
+    Processes ``batches`` batches of 3 rows, emitting a row and batch-progress event each
+    (sleeping ``per_batch_sleep``). If ``block`` is given, the final return waits on it so a
+    test can observe the ``running`` state.
     """
 
     def __init__(

@@ -1,10 +1,4 @@
-"""Unit tests for the rule-based consistency checker.
-
-No embeddings or network here — the rule checker is pure string logic. Fields and
-rows are hand-built so anchoring, partial matching, and accent/case handling are
-each asserted in isolation. Anchoring is opt-in only: a reference is checked solely
-when it carries ``consistency_anchor: true``.
-"""
+"""Unit tests for the rule-based consistency checker (pure string logic; anchoring is opt-in)."""
 
 from __future__ import annotations
 

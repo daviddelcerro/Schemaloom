@@ -24,29 +24,20 @@ _VALUE_ERROR_PREFIX = "Value error, "
 class SchemaValidationError(Exception):
     """Raised when a schema is structurally or semantically invalid.
 
-    Carries both the flat, human-readable strings the CLI prints and a structured
-    form the API returns, so machine consumers (the web UI) can render errors keyed
-    to the exact entity/field without re-parsing a formatted blob.
+    Carries flat strings for the CLI and structured records for the API, so the web UI can
+    render errors keyed to entity/field without re-parsing a blob.
 
     Attributes:
-        messages: One human-readable message per detected problem (the CLI surface).
-        errors: One structured record per problem. Each is a mapping with keys
-            ``entity``, ``field``, ``key`` (any of which may be ``None`` when a
-            problem is not tied to a specific location), ``message`` (the reason,
-            without the location prefix the flat ``messages`` embed), and three
-            machine-readable keys sourced straight from pydantic: ``type`` (pydantic's
-            own error-type string, or ``None`` for records not born from a pydantic
-            error), ``input`` (the offending scalar value, or ``None``), and ``ctx``
-            (pydantic's error context, e.g. the allowed-values list of a
-            ``literal_error``, or ``None``). Every record carries the same key set.
+        messages: One human-readable message per problem (the CLI surface).
+        errors: One structured record per problem, each with the same keys: ``entity``,
+            ``field``, ``key`` (any may be ``None``), ``message``, and pydantic's
+            ``type``/``input``/``ctx`` (``None`` for non-pydantic records).
     """
 
     def __init__(self, messages: list[str], errors: Optional[list[dict[str, Any]]] = None) -> None:
         self.messages = messages
-        # When a caller supplies only flat messages (e.g. a YAML/JSON parse error, an
-        # unsupported extension), synthesise location-free structured records so the
-        # ``errors`` attribute is always populated and shaped identically. These do not
-        # originate from a pydantic error, so the machine-readable keys are ``None``.
+        # For flat-only messages (parse error, bad extension) synthesise location-free
+        # records so ``errors`` is always populated and shaped the same.
         self.errors = (
             errors
             if errors is not None
@@ -67,10 +58,7 @@ class SchemaValidationError(Exception):
 
 
 def load_schema(path: Union[str, Path]) -> Schema:
-    """Load and validate a schema from a YAML or JSON file.
-
-    The format is chosen from the file extension: ``.yaml``/``.yml`` are parsed with
-    ``yaml.safe_load``; ``.json`` with the standard JSON parser.
+    """Load and validate a schema from a YAML or JSON file (format from the extension).
 
     Args:
         path: Path to the schema file.
@@ -136,18 +124,14 @@ def _translate_validation_error(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Translate a pydantic ``ValidationError`` into readable strings and records.
 
-    Both surfaces are built from the same walk so the flat CLI messages and the
-    structured API records never drift. The flat message embeds the location as a
-    ``entity 'x', field 'y': <reason>`` prefix; the structured record keeps the
-    location in dedicated ``entity``/``field``/``key`` keys and the reason in
-    ``message``.
+    Both surfaces come from one walk so they never drift: the flat message embeds the
+    location as a prefix, the record keeps it in ``entity``/``field``/``key``.
 
     Args:
         exc: The raw pydantic validation error.
 
     Returns:
-        A ``(messages, errors)`` pair: one human-readable string and one structured
-        mapping per detected problem, in the same order.
+        A ``(messages, errors)`` pair, one per problem in the same order.
     """
     messages: list[str] = []
     errors: list[dict[str, Any]] = []
@@ -159,9 +143,8 @@ def _translate_validation_error(
         hint = _format_input_hint(error.get("input"))
 
         if not _has_named_location(loc):
-            # Model-level errors (cycles, cross-reference problems) arrive as one
-            # ValueError whose message is already several newline-joined lines, each
-            # of which is a self-contained, location-free problem statement.
+            # Model-level errors (cycles, cross-references) arrive as one ValueError whose
+            # message is already several newline-joined, self-contained problem lines.
             for line in raw_msg.splitlines():
                 if not line.strip():
                     continue
@@ -278,17 +261,10 @@ def _is_json_serialisable(value: Any) -> bool:
 
 
 def _machine_fields(error: dict[str, Any]) -> dict[str, Any]:
-    """Extract pydantic's machine-readable ``type``/``input``/``ctx`` from a raw error.
+    """Extract pydantic's ``type``/``input``/``ctx`` (``input``/``ctx`` only if scalar/JSON).
 
-    Every value is taken straight from the pydantic error dict, never fabricated:
-
-    - ``type`` is pydantic's own error-type string (e.g. ``"literal_error"``,
-      ``"missing"``, ``"greater_than"``, ``"value_error"``).
-    - ``input`` is the offending value only when it is a JSON-serialisable scalar
-      (the exact same check :func:`_format_input_hint` applies), otherwise ``None``.
-    - ``ctx`` is pydantic's error context when present and JSON-serialisable. For a
-      ``literal_error`` this carries the allowed-values list pydantic itself compared
-      against — the single source downstream quick-fix suggestions must draw from.
+    ``ctx`` carries the allowed-values list for a ``literal_error`` — the source
+    downstream quick-fix suggestions draw from.
 
     Args:
         error: One entry of :meth:`pydantic.ValidationError.errors`.

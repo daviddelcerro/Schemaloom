@@ -1,37 +1,17 @@
 """End-to-end generation pipeline: schema in, curated files out.
 
-This wires the layers into one streaming loop. Order of operations, batch by batch:
+One streaming loop, batch by batch: structural generation -> semantic ``llm`` fill ->
+curation -> export of accepted rows only.
 
-1. :class:`~sdg.generators.structural.StructuralGenerator` produces a batch of rows
-   for one entity (deterministic given the seed), with ``llm`` fields left ``None``.
-2. :class:`~sdg.generators.llm.SemanticGenerator` fills that batch's ``llm`` fields
-   from the row's already-generated structural values (and related rows).
-3. **Curation** accepts, regenerates, or discards each row (see below).
-4. :class:`~sdg.exporters.jsonl.JsonlExporter` appends only the accepted rows.
+Curation runs three gates per ``llm`` field cheapest-first — validation -> dedup ->
+consistency — failing fast on the first reject. A rejected field is regenerated on its own
+up to ``provider_config.max_retries`` times; if it still fails, the whole row is discarded
+and recorded (entity, row id, field, gate, reason). Diversity is measured per accepted
+batch and reported, never a cause of rejection.
 
-Curation, per ``llm`` field of each row, runs three gates cheapest-first — field
-:mod:`~sdg.curation.validation` -> embedding :mod:`~sdg.curation.dedup` ->
-:mod:`~sdg.curation.consistency` — and fails fast on the first that rejects. A
-rejected field is regenerated *on its own* up to ``provider_config.max_retries``
-times (the retry budget the semantic layer already exposes). If a field still fails
-after its retries, the **whole row is discarded**, and the discard is recorded with
-entity, row identifier, field, gate, and reason. Diversity
-(:mod:`~sdg.curation.diversity`) is measured per accepted batch and reported for
-every ``(entity, field)`` — it never rejects rows.
-
-The returned :class:`GenerationSummary` reports rows requested vs delivered, the
-discard breakdown by gate, and the diversity metrics.
-
-The semantic layer is async; this module drives it with :func:`asyncio.run` (the
-project depends on no pytest-asyncio plugin), matching the LLM tests.
-
-Progress logging goes through the module logger (``logging.getLogger(__name__)``) and
-stays silent until the application configures a handler (library code never calls
-``logging.basicConfig`` itself). Levels: **INFO** marks each row entering curation,
-each field regeneration (attempt *n* of the retry budget, with the last failure), and
-each row discard; **DEBUG** adds the individual pass/fail of every gate for every
-field. An INFO run therefore shows progress and every regeneration/discard without the
-per-gate noise.
+The semantic layer is async; this module drives it with :func:`asyncio.run`. Progress logs
+through the module logger (silent until the app configures a handler): INFO marks rows
+entering curation, regenerations, and discards; DEBUG adds per-gate pass/fail.
 """
 
 from __future__ import annotations
@@ -66,9 +46,8 @@ from .schema.types import ColumnType, derive_types
 
 _DEFAULT_BATCH_SIZE = 50
 
-# Core (always-available) formats. The typed formats (``parquet``, ``hf``) are behind
-# optional extras and imported lazily, so importing this module never pulls pyarrow or
-# datasets. Together they are the vocabulary the CLI/API ``OutputFormat`` enum mirrors.
+# Core (always-available) formats. Typed formats (``parquet``, ``hf``) are optional extras,
+# imported lazily so this module never pulls pyarrow/datasets.
 _CORE_EXPORTERS: dict[str, type[Exporter]] = {
     "jsonl": JsonlExporter,
     "csv": CsvExporter,
@@ -111,8 +90,7 @@ def _build_exporter_factory(
     """Return a zero-arg factory that builds the exporter for ``output_format``.
 
     Core formats take only the output directory; typed formats also get the derived
-    column-type map (``hf`` additionally gets card metadata). Types are derived only when a
-    typed format is selected.
+    column-type map (``hf`` additionally gets card metadata), derived only when selected.
     """
     if output_format in _CORE_EXPORTERS:
         core_cls = _CORE_EXPORTERS[output_format]
@@ -138,11 +116,9 @@ _CHECK_VALIDATION = "validation"
 _CHECK_DEDUP = "dedup"
 _CHECK_CONSISTENCY = "consistency"
 
-# Progress event types the pipeline emits. These are plain strings (not an enum) to keep
-# this module framework-agnostic and free of any dependency on the run-lifecycle layer;
-# ``runs.py`` maps them onto its own typed ``RunEvent`` vocabulary. The event/emitter types
-# themselves live in ``sdg._events``, shared with the other long-running job (schema init),
-# and are re-exported here so ``from sdg.pipeline import ProgressEvent`` keeps working.
+# Progress event types the pipeline emits. Plain strings (not an enum) to keep this module
+# framework-agnostic; ``runs.py`` maps them onto its typed ``RunEvent`` vocabulary. The
+# event/emitter types live in ``sdg._events`` and are re-exported here.
 EVENT_BATCH_PROGRESS = "batch_progress"
 EVENT_ROW_CURATED = "row_curated"
 EVENT_ROW_GENERATED = "row_generated"
@@ -159,8 +135,7 @@ def _never_cancel() -> bool:
 def _row_accepted_event(entity_name: str, row_id: Any, row: dict) -> ProgressEvent:
     """Build the progress event for a row that passed curation (or needed none).
 
-    The full accepted row is included so a consumer can render a rolling preview
-    without a second fetch; ``row`` holds only already-generated, exportable values.
+    The full row is included so a consumer can preview without a second fetch.
     """
     return ProgressEvent(
         EVENT_ROW_CURATED,
@@ -174,10 +149,9 @@ class DiscardRecord:
 
     Attributes:
         entity: The discarded row's entity.
-        row_id: The row's identifying value (its first declared field), for the log.
+        row_id: The row's identifying value (its first declared field).
         field: The ``llm`` field whose final failure caused the discard.
-        check: Which gate failed last — ``"validation"``, ``"dedup"`` or
-            ``"consistency"``.
+        check: Which gate failed last — ``"validation"``, ``"dedup"`` or ``"consistency"``.
         reason: The gate's specific failure reason.
     """
 
@@ -193,21 +167,16 @@ class GenerationSummary:
     """The outcome of a :func:`generate_dataset` run.
 
     Attributes:
-        output_dir: Directory the per-entity ``.jsonl`` files were written to.
+        output_dir: Directory the per-entity output files were written to.
         rows_requested: Rows asked for per entity (the schema's ``count``).
-        rows_per_entity: Rows actually delivered (accepted and exported) per entity.
-            This differs from ``rows_requested`` whenever curation discarded rows.
-        failures: One entry per ``llm`` field that exhausted every provider during
-            generation. Distinct from ``discards``, which are quality rejections.
+        rows_per_entity: Rows delivered (accepted and exported) per entity.
+        failures: One entry per ``llm`` field that exhausted every provider (distinct from
+            ``discards``, which are quality rejections).
         discards: One entry per row curation discarded after exhausting retries.
-        diversity: Per accepted ``(entity, field)`` batch diversity metrics —
-            informational, always reported, never a cause of rejection.
-        consistency_first_attempt_evaluated: Number of ``llm`` field values that
-            reached the consistency gate on their first attempt (i.e. passed
-            validation and dedup without regeneration). The denominator for the
-            first-attempt consistency-failure rate.
-        consistency_first_attempt_failures: How many of those first-attempt values
-            failed the consistency gate.
+        diversity: Per accepted ``(entity, field)`` batch diversity metrics; informational.
+        consistency_first_attempt_evaluated: ``llm`` field values that reached the
+            consistency gate on their first attempt (the failure-rate denominator).
+        consistency_first_attempt_failures: How many of those failed consistency.
     """
 
     output_dir: Path
@@ -246,10 +215,9 @@ class GenerationSummary:
 
     @property
     def consistency_first_attempt_failure_rate(self) -> Optional[float]:
-        """Fraction of first-attempt field values that failed the consistency gate.
+        """Fraction of first-attempt field values that failed consistency.
 
-        Returns ``None`` when no value reached the consistency gate on its first
-        attempt (nothing to divide by), otherwise a fraction in ``[0.0, 1.0]``.
+        ``None`` when nothing reached the gate on its first attempt.
         """
         if self.consistency_first_attempt_evaluated == 0:
             return None
@@ -265,8 +233,7 @@ class GenerationSummary:
             entity: Restrict the count to this entity; ``None`` counts every entity.
 
         Returns:
-            A mapping of gate name to the number of rows whose final failure was that
-            gate. Gates with no discards are omitted.
+            Gate name to discard count; gates with no discards are omitted.
         """
         counts: dict[str, int] = {}
         for record in self.discards:
@@ -341,13 +308,7 @@ class _RowOutcome:
 
 @dataclass
 class _CurationStats:
-    """Mutable curation counters accumulated across a run's batches.
-
-    Attributes:
-        consistency_first_attempt_evaluated: Field values that reached the consistency
-            gate on their first attempt.
-        consistency_first_attempt_failures: How many of those failed consistency.
-    """
+    """Mutable curation counters accumulated across a run's batches."""
 
     consistency_first_attempt_evaluated: int = 0
     consistency_first_attempt_failures: int = 0
@@ -375,41 +336,27 @@ def generate_dataset(
 
     Args:
         schema_path: Path to the YAML/JSON schema file.
-        output_dir: Directory to write the per-entity output files into, one per entity
-            in the chosen ``output_format`` (created if missing).
-        seed: Overrides the schema's ``seed`` for structural generation. When
-            ``None``, the schema's seed (or the generator default) is used.
-        row_overrides: Per-entity row-count overrides applied after the schema is
-            loaded, replacing the schema's ``count`` for the named entities. Entities
-            not listed keep their schema ``count``. Each override count must be a
-            positive integer and name an entity that exists in the schema.
-        provider_config: LLM provider/model, fallback chain, temperature, and
-            concurrency/retry knobs. Its ``max_retries`` is also the per-field
-            curation-regeneration budget.
-        provider: The :class:`~sdg.generators.llm.LLMProvider` to call. Defaults to
-            the litellm-backed provider; tests inject a stub here.
-        batch_size: Rows per structural/semantic/curation/export batch. Must be
-            positive.
-        output_format: Export format identifier: ``"jsonl"`` (default), ``"csv"``, or
-            ``"json"`` (a single JSON array per entity). Selects the exporter.
+        output_dir: Directory for the per-entity output files (created if missing).
+        seed: Overrides the schema's ``seed`` for structural generation.
+        row_overrides: Per-entity ``count`` overrides applied after load; each must be a
+            positive integer naming an existing entity. Unlisted entities keep their count.
+        provider_config: LLM provider/model, fallback chain, temperature, concurrency/retry
+            knobs. ``max_retries`` is also the per-field curation-regeneration budget.
+        provider: The :class:`~sdg.generators.llm.LLMProvider` to call; defaults to the
+            litellm-backed provider (tests inject a stub).
+        batch_size: Rows per structural/semantic/curation/export batch. Must be positive.
+        output_format: Export format: ``"jsonl"`` (default), ``"csv"``, ``"json"``,
+            ``"parquet"``, or ``"hf"``.
         validator: Field validator. Defaults to :class:`FieldValidator`.
-        deduplicator: Semantic deduplicator. Defaults to a
-            :class:`SemanticDeduplicator` over ``embedding_model``.
-        consistency_checker: Consistency checker. Defaults to
-            :class:`RuleConsistencyChecker`.
-        diversity_analyzer: Diversity analyzer. Defaults to a
-            :class:`DiversityAnalyzer` over ``embedding_model``.
-        embedding_model: Shared embedding model for the default dedup/diversity
-            components. ``None`` lets each build the default lazily-loaded model.
-            Ignored for a component passed in explicitly.
-        progress: Optional emitter called with a :class:`ProgressEvent` as each row is
-            curated and each batch is exported. Additive to the module logging (it does
-            not replace or duplicate it); defaults to a no-op so the CLI/library path is
-            unaffected. The run-lifecycle layer supplies a real emitter to feed the API.
-        cancel_check: Optional predicate polled once *before* each batch. When it returns
-            ``True`` generation stops gracefully: the in-flight batch is never abandoned
-            mid-way, already-exported batches are kept, and the returned summary reflects
-            the partial (delivered-so-far) counts. Defaults to never cancelling.
+        deduplicator: Semantic deduplicator over ``embedding_model`` by default.
+        consistency_checker: Defaults to :class:`RuleConsistencyChecker`.
+        diversity_analyzer: Diversity analyzer over ``embedding_model`` by default.
+        embedding_model: Shared model for the default dedup/diversity components; ``None``
+            lets each build the default. Ignored for a component passed in explicitly.
+        progress: Optional emitter called per curated row and exported batch, additive to
+            logging. Defaults to a no-op; the run-lifecycle layer supplies a real one.
+        cancel_check: Predicate polled before each batch; ``True`` stops gracefully, keeping
+            exported batches and returning partial counts. Defaults to never cancelling.
 
     Returns:
         A :class:`GenerationSummary` with per-entity requested/delivered counts, the
@@ -418,8 +365,8 @@ def generate_dataset(
     Raises:
         FileNotFoundError: If ``schema_path`` does not exist.
         SchemaValidationError: If the schema fails to load or validate.
-        ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or
-            a ``row_overrides`` entry names an unknown entity or a non-positive count.
+        ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or a
+            ``row_overrides`` entry names an unknown entity or a non-positive count.
     """
     if output_format not in _KNOWN_FORMATS:
         raise ValueError(
@@ -453,9 +400,8 @@ def generate_dataset(
 
     rows_requested = {name: entity.count for name, entity in schema.entities.items()}
     rows_per_entity: dict[str, int] = {name: 0 for name in schema.entities}
-    # Progress counter: rows that have gone through curation (accepted OR discarded), so the
-    # bar advances per batch. rows_per_entity counts only accepted rows and feeds the summary's
-    # delivered count, which would leave the bar stuck on entities that discard/regenerate a lot.
+    # Rows through curation (accepted OR discarded), so the progress bar advances per batch
+    # even on entities that discard a lot; rows_per_entity counts only accepted rows.
     rows_processed: dict[str, int] = {name: 0 for name in schema.entities}
     failures: list[GenerationFailure] = []
     discards: list[DiscardRecord] = []
@@ -466,9 +412,7 @@ def generate_dataset(
         generated: GeneratedData = {name: [] for name in schema.entities}
         with make_exporter() as exporter:
             for entity_name, batch in structural_gen.iter_batches(batch_size):
-                # Graceful cancellation: honour a request at the batch boundary so the
-                # in-flight batch is never abandoned half-written and every batch already
-                # exported is kept.
+                # Graceful cancellation at the batch boundary: never abandon a batch mid-write.
                 if cancel_check():
                     _logger.info("cancellation requested; stopping after exported batches")
                     break
@@ -527,11 +471,9 @@ def generate_dataset(
 
 
 def _apply_row_overrides(schema: Schema, row_overrides: Union[dict[str, int], None]) -> None:
-    """Replace per-entity ``count`` values from ``row_overrides``, validating each.
+    """Replace per-entity ``count`` values from ``row_overrides`` in place, validating each.
 
-    Mutates ``schema`` in place so the single downstream generation path honours the
-    override exactly as if the schema had declared it. Applies the same positivity
-    rule the schema enforces at load time (``count`` must be greater than zero).
+    Applies the same positivity rule the schema enforces at load time.
 
     Args:
         schema: The loaded schema to mutate.
@@ -582,21 +524,20 @@ async def _curate_batch(
 ) -> tuple[list[dict], list[DiscardRecord]]:
     """Curate one batch, returning the accepted rows and any discards.
 
-    Rows are curated in order so that a row accepted earlier is registered with the
-    deduplicator before a later row in the same batch is checked against it.
+    Rows are curated in order so an accepted row is registered with the deduplicator before
+    a later row in the same batch is checked against it.
     """
     entity = schema.entities[entity_name]
     id_field = next(iter(entity.fields))
     llm_fields = _llm_field_order(schema, entity_name)
     if not llm_fields:
-        # Structural-only entity: nothing to curate, but still report each row so the
-        # progress stream previews rows for every entity, not just llm-bearing ones.
+        # Structural-only entity: nothing to curate, but still report each row for preview.
         for row in batch:
             progress(_row_accepted_event(entity_name, row.get(id_field), row))
         return list(batch), []
 
-    # Index over the relation targets plus this entity's rows so far and the batch, so
-    # cross-relation context resolves for every row being curated.
+    # Index target relations plus this entity's rows so far and the batch, so cross-relation
+    # context resolves for every row being curated.
     index_source: GeneratedData = dict(generated)
     index_source[entity_name] = generated[entity_name] + batch
     index = semantic_gen.relation_index(index_source)
@@ -746,20 +687,15 @@ async def _curate_field(
 ) -> _FieldOutcome:
     """Run the three gates on one field, regenerating on failure up to ``max_retries``.
 
-    Gates run cheapest-first and short-circuit: only after validation passes is the
-    (more expensive) dedup embedding computed, and only after dedup passes is the
-    consistency check run. Between failed attempts the field is regenerated in place;
-    a regeneration that exhausts every provider leaves the value unchanged (the next
-    attempt then re-fails validation), so the retry budget is still honoured.
-
-    The value is inspected ``max_retries + 1`` times (the initial attempt plus one per
-    regeneration), so ``regenerate_field`` runs at most ``max_retries`` times before
-    the field is reported as failing and the row is discarded.
+    Gates run cheapest-first and short-circuit: dedup embedding is computed only after
+    validation passes, consistency only after dedup passes. The field is regenerated in
+    place between failed attempts; an exhausted regeneration leaves the value unchanged.
+    The value is inspected ``max_retries + 1`` times, so ``regenerate_field`` runs at most
+    ``max_retries`` times before the row is discarded.
     """
     last_check = _CHECK_VALIDATION
     last_reason = "value is empty or blank"
-    # Rejected value(s) so far, oldest first, fed back into each regeneration as
-    # negative context.
+    # Rejected value(s) so far, oldest first, fed back into each regeneration.
     rejected_values: list[str] = []
     for attempt in range(max_retries + 1):
         value = row.get(field_name)
@@ -797,8 +733,7 @@ async def _curate_field(
                 )
 
         if attempt < max_retries:
-            # Record the just-rejected text for the next regeneration; only meaningful
-            # strings are fed back (blank/None values carry no negative context).
+            # Feed only meaningful strings back as negative context (blank/None carry none).
             if isinstance(value, str) and value.strip():
                 rejected_values.append(value)
             _logger.info(
@@ -823,8 +758,7 @@ async def _curate_field(
                     rejection_reason=last_reason,
                 )
             except FieldGenerationError:
-                # Providers exhausted for this regeneration; keep the old value so the
-                # next attempt re-evaluates it.
+                # Providers exhausted; keep the old value so the next attempt re-evaluates it.
                 pass
     return _FieldOutcome(ok=False, check=last_check, reason=last_reason)
 
@@ -848,10 +782,8 @@ def _measure_diversity(
 def _relation_targets(schema: Schema, entity_name: str) -> set[str]:
     """Return every entity ``entity_name`` reaches transitively through relations.
 
-    These target entities must be present (fully generated) when the semantic layer
-    resolves cross-relation context, so they are included in the scoped structural
-    view passed to the generator. ``entity_name`` itself is excluded — its rows are
-    supplied as the batch being filled.
+    These must be fully generated for cross-relation context resolution. ``entity_name``
+    itself is excluded — its rows are supplied as the batch being filled.
     """
     seen: set[str] = set()
     stack = [entity_name]
@@ -876,13 +808,10 @@ async def _fill_batch(
 ) -> list[GenerationFailure]:
     """Fill one batch's ``llm`` fields, returning any per-field failures.
 
-    The fast path fills the whole batch concurrently. Because the semantic generator
-    raises on the first field that exhausts every provider, a failure there triggers
-    a row-by-row retry so that *every* failing row is recorded and the succeeding
-    rows are still filled — nothing is silently dropped.
-
-    A ``row_generated`` progress event is emitted as each row's ``llm`` fields fill, so
-    the UI can advance its per-entity bar during generation rather than only at batch end.
+    The fast path fills the whole batch concurrently; since the generator raises on the
+    first field to exhaust every provider, a failure falls back to a row-by-row retry so
+    every failing row is recorded and the rest still fill. Emits a ``row_generated`` event
+    per filled row so the UI can advance during generation.
     """
     id_field = next(iter(schema.entities[entity_name].fields))
 

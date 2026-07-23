@@ -1,9 +1,7 @@
-"""End-to-end: the ``output_format`` selects the exporter and produces that file type.
+"""End-to-end: ``output_format`` selects the exporter and produces that file type.
 
-Runs the real pipeline (with a stubbed provider and embedding model, no network) once per
-format and asserts the right per-entity file exists and parses. Also asserts an unknown
-format is rejected with ``ValueError`` before any generation, like the function's other
-input validation.
+Runs the real pipeline (stubbed provider and embedding model) once per format; an unknown
+format is rejected with ``ValueError`` before any generation.
 """
 
 from __future__ import annotations

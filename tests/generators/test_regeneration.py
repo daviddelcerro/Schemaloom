@@ -1,14 +1,7 @@
 """Tests for the regeneration path: temperature escalation + rejected-attempt context.
 
-A low-temperature local model can regenerate byte-identical output on every retry and
-burn the whole retry budget. The regeneration path counters this by (a) escalating the
-sampling temperature per retry (capped) and (b) feeding the actual rejected text back
-into the prompt as negative context. These tests pin both behaviours down through a
-capturing mock provider (no network, no API keys), plus a full-pipeline regression that
-reproduces the observed "identical output every attempt" symptom.
-
-Coroutines are driven with ``asyncio.run`` (the project depends on no pytest-asyncio
-plugin), matching the other generator tests.
+Pins down both behaviours via a capturing mock provider, plus a full-pipeline regression
+for the "identical output every attempt" symptom.
 """
 
 from __future__ import annotations
@@ -51,13 +44,7 @@ class CapturingProvider:
 
 
 class LowDiversityProvider:
-    """Simulates a low-temperature model: identical output until temperature escalates.
-
-    Below ``threshold`` every call returns the same string regardless of the prompt, so
-    the second row is guaranteed to collide with the first under dedup. Once regeneration
-    pushes the temperature past ``threshold`` the model finally emits distinct text. This
-    is the exact failure the escalation is meant to break out of.
-    """
+    """Low-temperature model: identical output until temperature crosses the threshold."""
 
     def __init__(self, threshold: float = 0.95) -> None:
         self._threshold = threshold
@@ -241,13 +228,7 @@ def _curation_kwargs(model: HashEmbeddingModel) -> dict[str, Any]:
 
 
 def test_escalation_recovers_low_diversity_output_within_retries(tmp_path: Path) -> None:
-    """The second row's identical output is broken by temperature escalation, not luck.
-
-    Row 1 is accepted and registered. Row 2's initial fill (baseline temperature) returns
-    byte-identical text and is rejected by dedup; the fixed prompt would reproduce it
-    forever. Because each regeneration nudges the temperature up, the model eventually
-    crosses its own diversity threshold and emits distinct, accepted text.
-    """
+    """The second row's identical output is broken by temperature escalation, not luck."""
     schema_path = _write_schema(tmp_path, _single_field_schema(count=2))
     out_dir = tmp_path / "out"
     model = HashEmbeddingModel()
@@ -276,11 +257,7 @@ def test_escalation_recovers_low_diversity_output_within_retries(tmp_path: Path)
 
 
 def test_without_escalation_low_diversity_burns_the_retry_budget(tmp_path: Path) -> None:
-    """Control: with the increment disabled the same model loops and the row is discarded.
-
-    This is the pre-fix behaviour — identical prompt, identical (low) temperature, so the
-    model repeats itself every attempt and dedup rejects all of them.
-    """
+    """Control: with the increment disabled the same model loops and the row is discarded."""
     schema_path = _write_schema(tmp_path, _single_field_schema(count=2))
     out_dir = tmp_path / "out"
     model = HashEmbeddingModel()

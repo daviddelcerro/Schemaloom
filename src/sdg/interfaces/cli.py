@@ -1,25 +1,13 @@
-"""Command-line interface for the synthetic data generator.
+"""Command-line interface: a thin typer wrapper over the same pipeline.
 
-The CLI is a thin wrapper over the same pipeline the library and API drive: it maps
-command-line flags onto :func:`sdg.pipeline.generate_dataset` and
-:func:`sdg.schema.loader.load_schema`, adding no generation or curation logic of its
-own. There are two commands:
+Two commands: ``sdg generate <schema_path>`` runs the full pipeline and writes the
+dataset; ``sdg validate <schema_path>`` only loads and validates a schema, reporting its
+generation order. ``generate`` reuses the pipeline's INFO logging (``--quiet``/``--verbose``
+shift the level). CLI-boundary failures print one clean line and exit non-zero; ``--debug``
+re-raises the traceback.
 
-- ``sdg generate <schema_path>`` — run the full pipeline and write the dataset.
-- ``sdg validate <schema_path>`` — load and validate a schema only, reporting its
-  entity and per-entity field generation order.
-
-Progress: ``generate`` reuses the pipeline's existing INFO-level logging rather than
-building a second progress mechanism. ``--quiet`` raises the threshold to warnings,
-``--verbose`` lowers it to the pipeline's per-gate DEBUG output.
-
-Error handling: any failure at the CLI boundary is reported as a single clean line
-(no traceback) and exits non-zero. ``--debug`` re-raises so the full traceback is
-shown, for troubleshooting.
-
-Secrets: this module never reads, prints, or accepts provider API keys. The provider
-name and model are selected here; ``litellm`` reads credentials from its standard
-environment variables downstream.
+Secrets: never reads, prints, or accepts provider API keys; ``litellm`` reads credentials
+from its standard environment variables downstream.
 """
 
 from __future__ import annotations
@@ -47,12 +35,7 @@ _LOG_HANDLER_NAME = "sdg-cli"
 
 
 class Provider(str, Enum):
-    """A supported LLM provider name, passed through to ``litellm``.
-
-    The set mirrors the providers the semantic layer documents (Ollama for local
-    models, plus the three hosted providers). Adding a provider is extending this
-    enum; nothing else in the CLI branches on the value.
-    """
+    """A supported LLM provider name, passed through to ``litellm``."""
 
     OLLAMA = "ollama"
     OPENAI = "openai"
@@ -61,12 +44,7 @@ class Provider(str, Enum):
 
 
 class OutputFormat(str, Enum):
-    """A supported export format.
-
-    Each member maps to one pipeline exporter. This enum exists so a new format is added
-    by extending it, not by widening a free-form string; its values are the same strings
-    the pipeline's exporter mapping keys on.
-    """
+    """A supported export format; each member maps to one pipeline exporter."""
 
     JSONL = "jsonl"
     CSV = "csv"
@@ -78,10 +56,8 @@ class OutputFormat(str, Enum):
 def _configure_logging(*, quiet: bool, verbose: bool) -> None:
     """Route the pipeline's ``sdg`` logging to stderr at the requested level.
 
-    Library code never calls ``logging.basicConfig``; the CLI is the application, so
-    it installs the handler here. ``--quiet`` and ``--verbose`` are mutually adjusted
-    into a single level. The handler is named and de-duplicated so repeated in-process
-    invocations (e.g. under a test runner) do not stack handlers.
+    The handler is named and de-duplicated so repeated in-process invocations do not stack
+    handlers.
 
     Args:
         quiet: Suppress progress (show warnings and errors only).

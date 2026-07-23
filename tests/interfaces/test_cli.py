@@ -1,12 +1,7 @@
-"""Tests for the ``sdg`` CLI.
+"""Tests for the ``sdg`` CLI, in-process via Typer's ``CliRunner``.
 
-Everything runs in-process through Typer's :class:`~typer.testing.CliRunner` — no
-shelling out, no network, no API keys. The ``generate`` command drives the real
-pipeline; the LLM provider and the embedding model are the only things stubbed, and
-they are injected by patching the ``generate_dataset`` the CLI module calls with a
-wrapper that forwards to the real pipeline plus offline stubs. This exercises the
-full CLI boundary (argument parsing, config construction, exit-code policy, summary
-printing) against the genuine generation/curation/export path, offline.
+``generate`` drives the real pipeline with only the LLM provider and embedding model
+stubbed, so the full CLI boundary is exercised offline.
 """
 
 from __future__ import annotations

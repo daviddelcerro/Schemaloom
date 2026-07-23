@@ -1,35 +1,13 @@
 """FastAPI application: REST endpoints + SSE progress streaming over the run lifecycle.
 
-This is a thin adapter over :mod:`sdg.runs`. It maps HTTP request bodies onto the same
-:class:`~sdg.runs.RunConfig` the CLI and library express, starts runs through a single
-process-wide :class:`~sdg.runs.RunManager`, and exposes their state, progress stream, and
-cancellation. It reimplements no generation, curation, or run logic.
+A thin adapter over :mod:`sdg.runs` (and :mod:`sdg.init_runs`): it maps request bodies onto
+the same :class:`~sdg.runs.RunConfig` the CLI/library express, starts runs through a
+process-wide manager, and exposes their state, SSE progress stream, cancellation, output
+files, the schema DSL catalog and templates, and schema-drafting runs. It reimplements no
+generation, curation, or run logic.
 
-Endpoints:
-
-- ``POST /runs`` — start a run from an inline schema (for a hosted UI with no filesystem)
-  or a server-side schema path; returns the created run (``201``).
-- ``GET /runs`` — list all runs.
-- ``GET /runs/{id}`` — a run's current state (polling always works; SSE is not the only
-  way to learn the outcome).
-- ``GET /runs/{id}/events`` — Server-Sent Events progress stream, terminated by a final
-  ``run_completed`` event so clients stop listening.
-- ``POST /runs/{id}/cancel`` — request graceful cancellation.
-- ``GET /runs/{id}/files`` — list the output files a run has produced (partial mid-run).
-- ``GET /runs/{id}/files/{filename}`` — download one output file of the run.
-- ``GET /schema/dsl`` — a catalog of the schema DSL (fields per discriminator tag),
-  introspected from the real ``schema.models`` definitions so it can never drift.
-- ``GET /schema/templates`` — the built-in starting-point schemas (name, description, YAML).
-- ``POST /schema/init`` — start an async run that drafts a schema from a natural-language
-  description, self-correcting against the validator; returns the init run (``201``).
-- ``GET /schema/init/{id}`` — an init run's current state (polling always works).
-- ``GET /schema/init/{id}/events`` — SSE stream of the drafting attempts, terminated by a
-  final ``init_completed`` event.
-
-Secrets: the request body **never** accepts a provider API key, and no key is ever placed
-in a response, error, or log. Provider credentials come from the server environment only
-(``litellm`` standard variables), read downstream — exactly as for the CLI. The provider
-is a named enum (reused from the CLI) so the design is not built around one global key.
+Secrets: the request body never accepts a provider API key, and no key is ever placed in a
+response, error, or log. Provider credentials come from the server environment only.
 """
 
 from __future__ import annotations
@@ -59,10 +37,8 @@ app = FastAPI(
     summary="Start, observe, and cancel synthetic-dataset generation runs.",
 )
 
-# Dev-only CORS: the Vite dev server (default http://localhost:5173) is a distinct origin
-# from this API, so the browser needs an explicit allowance to call it. This is scoped to
-# local development; the production origin policy is a future decision (the frontend is
-# served from a fixed origin, or reverse-proxied, at deploy time) — see docs/decisions.md.
+# Dev-only CORS: the Vite dev server is a distinct origin, so the browser needs an explicit
+# allowance. The production origin policy is a future decision (see docs/decisions.md).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -71,26 +47,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Runs live in memory for the lifetime of this process (see sdg.runs for the persistence
-# non-goal). One manager backs every request.
+# Runs live in memory for this process's lifetime; one manager backs every request.
 manager = RunManager()
 
-# Schema-drafting runs have their own lifecycle and their own manager (see sdg.init_runs for
-# why they are not shoehorned into RunManager). Same persistence non-goal.
+# Schema-drafting runs have their own manager (see sdg.init_runs).
 init_manager = InitRunManager()
 
 
 class CreateRunRequest(BaseModel):
     """Body for ``POST /runs``.
 
-    Exactly one schema source must be given: ``schema`` (inline content, for a hosted UI
-    with no server filesystem) or ``schema_path`` (a path on the server, for self-hosted
-    use). The remaining fields map onto :class:`~sdg.runs.RunConfig`. There is deliberately
-    **no API-key field**: provider credentials come from the server environment.
+    Exactly one schema source must be given (``schema`` inline or ``schema_path`` on the
+    server); the rest map onto :class:`~sdg.runs.RunConfig`. No API-key field.
 
     Attributes:
-        inline_schema: Inline schema content, as a parsed mapping or a raw YAML/JSON
-            string. Exposed as the JSON key ``schema``.
+        inline_schema: Inline schema (parsed mapping or raw YAML/JSON string); JSON key
+            ``schema``.
         schema_path: Path to a schema file on the server.
         rows: Per-entity row-count overrides.
         seed: Structural-generation seed override.
@@ -113,15 +85,11 @@ class CreateRunRequest(BaseModel):
 
 
 class ValidateSchemaRequest(BaseModel):
-    """Body for ``POST /validate``.
-
-    Reuses the exact inline-schema shape of :class:`CreateRunRequest`: the JSON key
-    ``schema`` carries either a parsed mapping or a raw YAML/JSON string. Validation
-    never runs a job, so none of the run-configuration fields appear here.
+    """Body for ``POST /validate`` — just the inline schema; no run-configuration fields.
 
     Attributes:
-        inline_schema: Inline schema content, as a parsed mapping or a raw YAML/JSON
-            string. Exposed as the JSON key ``schema``.
+        inline_schema: Inline schema (parsed mapping or raw YAML/JSON string); JSON key
+            ``schema``.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -136,8 +104,7 @@ def _parse_inline_schema(inline_schema: Union[dict[str, Any], str, None]) -> Any
         inline_schema: A parsed mapping, a raw YAML/JSON string, or ``None``.
 
     Returns:
-        The parsed mapping (or whatever the YAML parser yielded, for downstream
-        validation to reject with a precise message).
+        The parsed mapping (or whatever the YAML parser yielded).
 
     Raises:
         HTTPException: ``422`` if no schema is given or a string cannot be parsed.
@@ -155,10 +122,8 @@ def _parse_inline_schema(inline_schema: Union[dict[str, Any], str, None]) -> Any
 def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
     """Build the success payload for ``POST /validate`` from a validated schema.
 
-    Mirrors the information ``sdg validate`` prints (entity/field counts, entity and
-    per-entity field generation order) and adds, per field, its ``generation_type`` and,
-    per entity, its relations — the two extras the dependency-graph view needs to colour
-    field nodes and draw entity-to-entity arrows.
+    Mirrors ``sdg validate`` and adds per-field ``generation_type`` and per-entity relations
+    for the dependency-graph view.
 
     Args:
         schema: A schema that has already passed validation.
@@ -173,8 +138,7 @@ def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
     for name in entity_order:
         entity = schema.entities[name]
         entities[name] = {
-            # The schema's own row count is surfaced so the run-configuration form can
-            # pre-fill each entity's row input without re-parsing the schema itself.
+            # Surfaced so the run-configuration form can pre-fill each entity's row input.
             "count": entity.count,
             "field_order": schema.field_order(name),
             "fields": {
@@ -197,11 +161,8 @@ def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
 async def validate_schema(request: ValidateSchemaRequest) -> dict[str, Any]:
     """Validate an inline schema without starting a run.
 
-    Calls the schema loader only (no :class:`~sdg.runs.RunManager`, no generation). On
-    success returns ``200`` with the same structural summary ``sdg validate`` reports,
-    enriched with per-field ``generation_type`` and per-entity relations for the UI's
-    dependency graph. On failure returns ``422`` with structured, per-problem errors
-    (``entity``/``field``/``key``/``message``) rather than a single formatted string.
+    Calls the schema loader only. Returns ``200`` with the structural summary (enriched for
+    the UI's dependency graph), or ``422`` with structured per-problem errors.
     """
     data = _parse_inline_schema(request.inline_schema)
     try:
@@ -220,14 +181,9 @@ async def validate_schema(request: ValidateSchemaRequest) -> dict[str, Any]:
 async def get_dsl_catalog() -> dict[str, Any]:
     """Return a catalog of the schema DSL, introspected from the real field models.
 
-    For each discriminator tag (``faker``, ``llm``, ``normal``, ``uniform``,
-    ``categorical``, ``datetime_distribution``, ``derived``) the response lists the
-    model's fields with their rendered type, whether they are required, and their
-    description (``null`` where none is declared yet). Also includes the supported
-    relation-constraint grammar. The payload is static per backend build and memoised.
-
-    The introspection lives in :mod:`sdg.schema.dsl` (not here) because the schema-drafting
-    prompt consumes the very same catalog; this endpoint is a pass-through.
+    Per discriminator tag: its fields with rendered type, requiredness, and description, plus
+    the relation-constraint grammar. A memoised pass-through to :mod:`sdg.schema.dsl` (shared
+    with the schema-drafting prompt).
     """
     return dsl_catalog()
 
@@ -236,9 +192,7 @@ async def get_dsl_catalog() -> dict[str, Any]:
 async def get_schema_templates() -> list[dict[str, Any]]:
     """Return the built-in schema templates: ``name``, ``description``, and YAML ``content``.
 
-    A pass-through to :func:`sdg.schema.templates.list_templates`, which reads the shipped
-    template files once and memoises them. Templates are starting points, not grammar — the
-    grammar is ``GET /schema/dsl``.
+    A memoised pass-through to :func:`sdg.schema.templates.list_templates`.
     """
     return list_templates()
 
@@ -249,17 +203,13 @@ async def get_schema_templates() -> list[dict[str, Any]]:
 
 
 class InitSchemaRequest(BaseModel):
-    """Body for ``POST /schema/init``.
-
-    Like :class:`CreateRunRequest`, there is deliberately **no API-key field**: provider
-    credentials come from the server environment only.
+    """Body for ``POST /schema/init``; no API-key field.
 
     Attributes:
-        description: The natural-language description of the dataset to draft a schema for.
-        provider: LLM provider name (the same shared provider enum runs use).
+        description: The natural-language description to draft a schema for.
+        provider: LLM provider name (the shared provider enum).
         model: Model name within the provider.
-        max_attempts: How many drafts the self-correction loop may produce, counting the
-            first. Bounded so a request cannot commission an unbounded number of LLM calls.
+        max_attempts: How many drafts the self-correction loop may produce (bounded).
     """
 
     description: str = Field(min_length=1)
@@ -272,10 +222,8 @@ class InitSchemaRequest(BaseModel):
 async def create_schema_init(request: InitSchemaRequest) -> dict[str, Any]:
     """Start a schema-drafting run and return its initial state (``201``).
 
-    The run drafts a schema from ``description``, validating each draft and re-prompting the
-    model with its own errors until the schema validates or the attempt budget is exhausted.
-    Progress is observable at ``GET /schema/init/{id}/events``; the outcome at
-    ``GET /schema/init/{id}``.
+    Drafts from ``description``, re-prompting with each draft's own errors until it validates
+    or the budget is exhausted. Observe at ``GET /schema/init/{id}[/events]``.
     """
     config = SchemaInitConfig(
         provider=request.provider.value,
@@ -290,8 +238,8 @@ async def create_schema_init(request: InitSchemaRequest) -> dict[str, Any]:
 async def get_schema_init(init_id: str) -> dict[str, Any]:
     """Return one init run's current state, or ``404`` if unknown.
 
-    A run that exhausted its attempts is ``completed`` with ``result.valid == false``, and
-    still carries its last draft and that draft's errors — it is not a ``failed`` run.
+    An exhausted run is ``completed`` with ``result.valid == false`` (not ``failed``), still
+    carrying its last draft and errors.
     """
     run = init_manager.get(init_id)
     if run is None:
@@ -303,9 +251,8 @@ async def get_schema_init(init_id: str) -> dict[str, Any]:
 async def stream_schema_init_events(init_id: str) -> StreamingResponse:
     """Stream an init run's progress as Server-Sent Events.
 
-    Same framing as ``GET /runs/{id}/events``: each event is emitted as ``data: <json>\\n\\n``.
-    The stream ends after the terminal ``init_completed`` event, which carries the final
-    draft. Returns ``404`` if the init run is unknown.
+    Each event is ``data: <json>\\n\\n``; the stream ends after the terminal
+    ``init_completed`` event. Returns ``404`` if unknown.
     """
     if init_manager.get(init_id) is None:
         raise HTTPException(status_code=404, detail=f"unknown schema init run: {init_id}")
@@ -321,9 +268,8 @@ async def stream_schema_init_events(init_id: str) -> StreamingResponse:
 def _resolve_schema_path(request: CreateRunRequest) -> str:
     """Return a filesystem path for the run's schema, validating inline content first.
 
-    An inline schema is validated (fail fast with ``422`` and the aggregated,
-    human-readable messages) and then materialised to a temp file, because the pipeline
-    loads schemas from a path. A server-side ``schema_path`` is checked for existence.
+    An inline schema is validated then materialised to a temp file (the pipeline loads from
+    a path); a server-side ``schema_path`` is checked for existence.
 
     Args:
         request: The parsed request body.
@@ -363,9 +309,8 @@ def _resolve_schema_path(request: CreateRunRequest) -> str:
     except SchemaValidationError as exc:
         raise HTTPException(status_code=422, detail={"schema_errors": exc.messages}) from exc
 
-    # Dump as YAML, not JSON: yaml.safe_load turns unquoted dates into date objects,
-    # which json can't serialise. YAML round-trips them and matches how a real schema
-    # file is loaded downstream.
+    # Dump as YAML, not JSON: safe_load turns unquoted dates into date objects json can't
+    # serialise, and this matches how a real schema file is loaded downstream.
     fd, path = tempfile.mkstemp(suffix=".yaml", prefix="sdg-schema-")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         yaml.safe_dump(data, handle)
@@ -407,8 +352,7 @@ async def get_run(run_id: str) -> dict[str, Any]:
 async def cancel_run(run_id: str) -> dict[str, Any]:
     """Request graceful cancellation.
 
-    Returns the updated run, ``404`` if unknown, or ``409`` if the run is no longer in a
-    cancellable state (already completed, failed, or cancelled).
+    Returns the updated run, ``404`` if unknown, or ``409`` if no longer cancellable.
     """
     run = manager.get(run_id)
     if run is None:
@@ -425,8 +369,8 @@ async def cancel_run(run_id: str) -> dict[str, Any]:
 async def stream_events(run_id: str) -> StreamingResponse:
     """Stream a run's progress as Server-Sent Events.
 
-    Each event is emitted as ``data: <json>\\n\\n``; the stream ends after the terminal
-    ``run_completed`` event. Returns ``404`` if the run is unknown.
+    Each event is ``data: <json>\\n\\n``; the stream ends after the terminal
+    ``run_completed`` event. Returns ``404`` if unknown.
     """
     if manager.get(run_id) is None:
         raise HTTPException(status_code=404, detail=f"unknown run: {run_id}")
@@ -439,8 +383,7 @@ async def stream_events(run_id: str) -> StreamingResponse:
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-# Media type per output-file extension. Downloads outside this map fall back to a generic
-# binary type so the browser saves rather than renders them.
+# Media type per output-file extension; unlisted extensions fall back to a generic binary type.
 _MEDIA_TYPES = {
     ".json": "application/json",
     ".csv": "text/csv",
@@ -459,11 +402,9 @@ def _list_output_files(output_dir: Optional[Path]) -> list[Path]:
 async def list_run_files(run_id: str) -> dict[str, Any]:
     """List the files a run has produced so far.
 
-    Works mid-run — exporters flush per batch — so the listing may be partial; the
-    ``run_status`` field lets a client label an in-progress download as partial rather
-    than treat an incomplete listing as an error. Returns ``404`` only if the run itself
-    is unknown; a run that has not started producing output yields an empty ``files``
-    list, not an error.
+    Works mid-run (exporters flush per batch), so the listing may be partial; ``run_status``
+    lets a client label a partial download. ``404`` only if the run is unknown; no output yet
+    yields an empty ``files`` list.
     """
     run = manager.get(run_id)
     if run is None:
@@ -475,17 +416,14 @@ async def list_run_files(run_id: str) -> dict[str, Any]:
     return {"run_status": run.status.value, "files": files}
 
 
-# GET streams the file; HEAD lets a client probe existence (the frontend does this before a
-# download so a stale link surfaces as an inline error instead of navigating to an error page).
+# GET streams the file; HEAD lets a client probe existence before downloading.
 @app.api_route("/runs/{run_id}/files/{filename}", methods=["GET", "HEAD"])
 async def download_run_file(run_id: str, filename: str) -> FileResponse:
     """Stream one of a run's output files as a download.
 
-    ``filename`` is validated against the exact set of files present in *this run's* own
-    output directory — never resolved as a path join against user input — so a
-    traversal attempt (``../``) or any name that is not a real file in this run matches
-    nothing and returns ``404``. The ``404`` (rather than ``400``) also avoids leaking
-    whether such a path exists elsewhere on the server.
+    ``filename`` is matched against the exact set of files in this run's output directory,
+    never path-joined against user input, so traversal attempts match nothing and return
+    ``404`` (which also avoids leaking whether such a path exists elsewhere).
     """
     run = manager.get(run_id)
     if run is None:

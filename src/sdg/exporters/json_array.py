@@ -20,14 +20,7 @@ class JsonArrayExporter(Exporter):
     """
 
     def __init__(self, output_dir: Union[str, Path]) -> None:
-        """Create an exporter targeting ``output_dir``.
-
-        The directory is not created until the first row is written, so constructing an
-        exporter has no filesystem side effects.
-
-        Args:
-            output_dir: Destination directory for the per-entity ``.json`` files.
-        """
+        """Create an exporter targeting ``output_dir`` (no filesystem side effects yet)."""
         self.output_dir = Path(output_dir)
         self._handles: dict[str, IO[str]] = {}
         # Whether at least one row has been written to each open entity file, so the
@@ -62,11 +55,7 @@ class JsonArrayExporter(Exporter):
         handle.flush()
 
     def close(self) -> None:
-        """Close the array on every open file and release the handles.
-
-        An entity file that was opened but never received a row (defensive: lazy-open
-        means this should not happen) is still closed into a valid empty array.
-        """
+        """Close the array on every open file (into a valid array) and release handles."""
         for entity, handle in self._handles.items():
             handle.write("\n]\n")
             handle.close()

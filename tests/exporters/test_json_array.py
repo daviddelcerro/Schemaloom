@@ -1,9 +1,4 @@
-"""Tests for the JSON-array exporter.
-
-Cover the guarantees the pipeline relies on: the file is one valid JSON array built
-incrementally across batches, datetimes serialise as ISO strings, nested values survive,
-close is idempotent, and an opened-but-empty entity still closes into valid JSON.
-"""
+"""Tests for the JSON-array exporter: one valid array built incrementally across batches."""
 
 from __future__ import annotations
 

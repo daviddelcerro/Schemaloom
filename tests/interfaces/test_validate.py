@@ -1,9 +1,7 @@
 """Tests for the ``POST /validate`` schema-only endpoint (:mod:`sdg.interfaces.api`).
 
-These exercise the HTTP boundary with the real schema loader — no run, no manager, no
-provider. A valid schema must yield the same order information ``sdg validate`` prints
-plus per-field ``generation_type``; an invalid one must yield structured, per-problem
-errors keyed to the offending entity and field.
+Exercises the HTTP boundary with the real loader: a valid schema yields order info plus
+per-field ``generation_type``; an invalid one yields structured, per-problem errors.
 """
 
 from __future__ import annotations

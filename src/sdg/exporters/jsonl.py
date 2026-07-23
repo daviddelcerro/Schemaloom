@@ -1,9 +1,7 @@
-"""JSON Lines exporter: one ``.jsonl`` file per entity, written incrementally.
+"""JSON Lines exporter: one ``.jsonl`` file per entity (one JSON object per line).
 
-Each entity is streamed to ``<output_dir>/<entity>.jsonl`` as one JSON object per
-line. File handles are opened lazily on the first :meth:`JsonlExporter.write` for an
-entity and stay open across batches, so appending a batch never rereads or rewrites
-what earlier batches produced — nothing is buffered beyond the batch being written.
+Handles open lazily on first write and stay open across batches; nothing beyond the
+current batch is buffered.
 """
 
 from __future__ import annotations
@@ -26,14 +24,7 @@ class JsonlExporter(Exporter):
     """
 
     def __init__(self, output_dir: Union[str, Path]) -> None:
-        """Create an exporter targeting ``output_dir``.
-
-        The directory is not created until the first row is written, so
-        constructing an exporter has no filesystem side effects.
-
-        Args:
-            output_dir: Destination directory for the per-entity ``.jsonl`` files.
-        """
+        """Create an exporter targeting ``output_dir`` (no filesystem side effects yet)."""
         self.output_dir = Path(output_dir)
         self._handles: dict[str, IO[str]] = {}
 
@@ -42,11 +33,7 @@ class JsonlExporter(Exporter):
         return self.output_dir / f"{entity}.jsonl"
 
     def _handle_for(self, entity: str) -> IO[str]:
-        """Return the open write handle for ``entity``, opening it on first use.
-
-        The file is opened once in truncating mode; every batch for that entity then
-        appends through the same handle, so batches accumulate within a single run.
-        """
+        """Return the open write handle for ``entity``, opening it on first use."""
         handle = self._handles.get(entity)
         if handle is None:
             self.output_dir.mkdir(parents=True, exist_ok=True)

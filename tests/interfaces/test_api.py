@@ -1,10 +1,7 @@
 """Tests for the FastAPI run-lifecycle surface (:mod:`sdg.interfaces.api`).
 
-Runs through Starlette's :class:`~fastapi.testclient.TestClient` — in-process, no network,
-no real provider. The module-global :class:`~sdg.runs.RunManager` is replaced per test with
-one backed by an in-process fake pipeline, so the full HTTP boundary (request parsing,
-schema resolution, run start, polling, SSE, cancellation) is exercised against a genuine
-run lifecycle without any generation cost.
+In-process via ``TestClient``; the module-global ``RunManager`` is replaced per test with
+one backed by a fake pipeline, so the full HTTP boundary runs without generation cost.
 """
 
 from __future__ import annotations
@@ -213,8 +210,7 @@ def test_events_stream_delivers_ordered_events_and_closes(
                 if line.startswith("data: "):
                     events.append(json.loads(line[len("data: ") :]))
 
-    # The stream closed on its own (the loop above terminated), ending on the terminal
-    # event so a client knows to stop listening.
+    # The stream closed on its own, ending on the terminal event.
     assert events, "no SSE events received"
     assert events[-1]["event_type"] == "run_completed"
     assert any(e["event_type"] == "batch_progress" for e in events)

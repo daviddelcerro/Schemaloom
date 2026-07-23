@@ -1,9 +1,4 @@
-"""Tests for the JSON Lines exporter.
-
-These cover the two guarantees the pipeline relies on: rows round-trip through the
-file unchanged, and successive writes for an entity accumulate instead of
-overwriting (incremental, streaming-friendly export).
-"""
+"""Tests for the JSON Lines exporter: rows round-trip and successive writes accumulate."""
 
 from __future__ import annotations
 

@@ -1,11 +1,7 @@
 """Tests for the schema-init API surface and its run lifecycle.
 
-Covers ``GET /schema/templates`` and the three init-run endpoints (``POST /schema/init``,
-``GET /schema/init/{id}``, ``GET /schema/init/{id}/events``) through Starlette's
-:class:`~fastapi.testclient.TestClient` — in-process, no network, no provider. The
-module-global :class:`~sdg.init_runs.InitRunManager` is replaced per test with one backed by
-a stub drafter of the same shape as :func:`sdg.schema_init.draft_schema`, so the full HTTP
-boundary is exercised against a genuine lifecycle without any LLM cost.
+Covers ``GET /schema/templates`` and the three init-run endpoints in-process via
+``TestClient``; a stub drafter replaces ``draft_schema`` so there is no LLM cost.
 """
 
 from __future__ import annotations
@@ -332,8 +328,7 @@ def test_the_first_attempt_is_never_missed_by_a_subscriber(
 ) -> None:
     """The loop starts on run creation, so attempt 1 is emitted before anyone can subscribe.
 
-    Without replay this event is lost to every SSE client — the exact race the retained
-    history exists to close, pinned here so it cannot regress.
+    Pins the replay behaviour that keeps that first event from being lost.
     """
     _install_manager(monkeypatch, _StubDrafter(attempts=1, per_attempt_sleep=0.2))
     with TestClient(api_module.app) as client:

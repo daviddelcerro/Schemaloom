@@ -1,31 +1,10 @@
-"""Prompt-context interpolation for ``llm`` fields.
+"""Prompt-context interpolation for ``llm`` fields — the single place it happens.
 
-This is the single place where a row's already-generated values are interpolated
-into an ``llm`` field's prompt template. Every semantic field, regardless of the
-entity it belongs to, builds its prompt through :func:`build_prompt`; no other
-module reimplements this logic.
-
-Interpolation syntax
---------------------
-A prompt template refers to context values with brace placeholders that mirror the
-schema's context-reference grammar exactly:
-
-- ``{field}`` for a value of the same row
-  (a :class:`~sdg.schema.models.ContextRef` with ``relation is None``);
-- ``{relation.field}`` for a value one relation hop away
-  (``relation`` names the relation, ``field`` the target entity's field).
-
-The placeholder text is the reference's original ``raw`` string wrapped in braces,
-so ``context: ["sender.full_name"]`` is interpolated wherever ``{sender.full_name}``
-appears. Braces that do not correspond to a declared context reference are left
-untouched, so a template may still contain literal braces.
-
-A referenced value that is missing at call time (an absent key or a value still
-``None`` because a dependency was not generated first) is a bug in generation
-ordering, not user input: :func:`build_prompt` raises :class:`PromptContextError`
-rather than silently interpolating an empty string. Schema validation and the
-structural/semantic generation order guarantee this never happens in correct runs;
-the check exists to make an ordering regression fail loudly.
+A template references context with braces mirroring the schema grammar: ``{field}`` for
+the same row, ``{relation.field}`` one relation hop away. The placeholder is the
+reference's ``raw`` string in braces; braces with no declared reference are left literal.
+A reference missing at call time raises :class:`PromptContextError` rather than
+interpolating empty text — that state is an ordering bug, never user input.
 """
 
 from __future__ import annotations
@@ -37,12 +16,7 @@ from ..schema.models import ContextRef, LLMField
 
 
 class PromptContextError(RuntimeError):
-    """A context reference could not be resolved when building a prompt.
-
-    This signals an internal ordering/generation bug (a referenced value is absent
-    or not yet generated), never invalid user input — reference validity is proven
-    at schema load time.
-    """
+    """A context reference could not be resolved — an internal ordering bug, not user input."""
 
 
 def build_prompt(
@@ -56,30 +30,21 @@ def build_prompt(
     """Interpolate a row's context values into an ``llm`` field's prompt template.
 
     Args:
-        field_def: The ``llm`` field whose ``prompt`` template and ``context``
-            references drive interpolation.
-        row: This entity's row generated so far. Same-entity references
-            (``{field}``) resolve against it, so earlier-generated fields — including
-            earlier ``llm`` fields — are visible here.
-        related_rows: The already-generated target row for each relation this row
-            participates in, keyed by relation name. Cross-relation references
-            (``{relation.field}``) resolve against these.
-        rejected_values: Previously rejected value(s) for this field, oldest first. When
-            non-empty (the curation regeneration path), the actual rejected text is
-            appended as negative context so the model produces something meaningfully
-            different rather than repeating a byte-identical output. Empty (the default)
-            leaves the baseline prompt untouched.
-        rejection_reason: Why the most recent attempt was rejected, surfaced to the model
-            alongside the rejected text(s). Ignored when ``rejected_values`` is empty.
+        field_def: The ``llm`` field whose ``prompt`` and ``context`` drive interpolation.
+        row: This entity's row so far; same-entity ``{field}`` references resolve here.
+        related_rows: Target row per relation (by relation name); ``{relation.field}``
+            references resolve here.
+        rejected_values: Previously rejected value(s), oldest first, appended as negative
+            context on the regeneration path. Empty leaves the baseline prompt untouched.
+        rejection_reason: Why the most recent attempt was rejected. Ignored when
+            ``rejected_values`` is empty.
 
     Returns:
-        The prompt template with every declared context placeholder replaced by the
-        string form of its resolved value, plus a negative-context block when
+        The template with placeholders replaced, plus a negative-context block when
         ``rejected_values`` is supplied.
 
     Raises:
-        PromptContextError: If a referenced value is absent or still ``None``,
-            indicating a generation-ordering bug rather than user error.
+        PromptContextError: If a referenced value is absent or still ``None``.
     """
     prompt = field_def.prompt
     for ref in field_def.context:
@@ -93,8 +58,8 @@ def build_prompt(
 def _negative_context(rejected_values: Sequence[str], rejection_reason: str | None) -> str:
     """Render the rejected-attempt block appended to a regeneration prompt.
 
-    Naming the exact rejected text (not merely "try again") is what lets a
-    low-temperature model diverge from an output it would otherwise reproduce verbatim.
+    Naming the exact rejected text lets a low-temperature model diverge from what it
+    would otherwise reproduce verbatim.
     """
     lines = [
         "",

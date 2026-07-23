@@ -1,31 +1,16 @@
-"""Structural (deterministic) generation of dataset rows.
+"""Deterministic generation of every non-``llm`` field of a validated schema.
 
-This module produces every non-``llm`` field of a validated :class:`~sdg.schema.models.Schema`:
+Produces ``faker`` fields, ``rule`` fields (distribution-sampled or derived), and
+relations (foreign key referencing an already-generated target row). ``llm`` fields are
+left ``None`` at their declared position for the later semantic stage.
 
-- ``faker`` fields, via named Faker providers (locale-aware);
-- ``rule`` fields, either sampled from a named distribution (``normal``,
-  ``uniform``, ``categorical``, ``datetime_distribution``) or derived from other
-  fields of the same row through a small, extensible derivation registry;
-- relations, whose foreign-key value references an already-generated target row.
+Determinism is a hard requirement: same schema + seed give byte-identical output. Each
+entity/field/relation gets an independent stream keyed by name — SHA-256 of
+``(seed, entity_name, field_name)`` into a :class:`numpy.random.SeedSequence` — so adding
+a field never perturbs existing fields.
 
-``llm`` fields are intentionally left as ``None`` in each row (their declared
-position is preserved); a later semantic-generation stage fills them in.
-
-Determinism is a hard requirement: the same schema and seed always produce
-byte-identical output. This is achieved with *hierarchical, keyed* seed derivation
-— every entity/field/relation gets its own independent random stream derived from
-``(seed, entity_name, field_name)`` via SHA-256 into a
-:class:`numpy.random.SeedSequence`. Because streams are keyed by name and not by
-position, adding a new field to a schema never perturbs the values generated for
-existing fields.
-
-Foreign-key value convention:
-    A relation stores the *identifying value* of the target row, defined as the
-    value of the **first declared field** of the target entity (the first key of
-    that entity's ``fields`` mapping, which preserves declaration order). The DSL
-    has no explicit primary-key concept yet; when it grows one, switch this single
-    convention. Downstream stages that need more than the identifier resolve the
-    full target row by matching this identifying value.
+Foreign-key convention: a relation stores the target row's *identifying value*, the value
+of the target entity's **first declared field**. The DSL has no explicit primary key yet.
 """
 
 from __future__ import annotations
@@ -59,8 +44,7 @@ GeneratedData = dict[str, list[dict[str, Any]]]
 DerivationFn = Callable[[Mapping[str, Any], Sequence[str], Faker], Any]
 """A derivation function: ``(row, from_fields, faker) -> value``."""
 
-# Relative weight of ``hours_peak`` hours versus all other hours in a
-# ``datetime_distribution``.
+# Relative weight of ``hours_peak`` hours versus all other hours.
 _PEAK_HOUR_WEIGHT = 6.0
 
 _UINT64_MASK = 0xFFFFFFFFFFFFFFFF
@@ -95,12 +79,7 @@ _DERIVATIONS: dict[str, DerivationFn] = {}
 
 
 def register_derivation(name: str, fn: DerivationFn) -> None:
-    """Register a derivation function under ``name``.
-
-    Adding a new derived-field behaviour is a single call to this function; no
-    generator internals change. A ``derived`` field selects its derivation by
-    field name (see the module docstring), so ``name`` is the field name the
-    schema author must use.
+    """Register a derivation function under ``name`` (the derived field's name in the schema).
 
     Args:
         name: The registry key (equal to the derived field's name in the schema).
@@ -110,11 +89,7 @@ def register_derivation(name: str, fn: DerivationFn) -> None:
 
 
 def _slugify_name(value: str) -> str:
-    """Return a lowercase, accent-free, dot-joined slug of ``value``.
-
-    ``"Ana García"`` becomes ``"ana.garcia"``. Accents are stripped via NFKD
-    normalisation; runs of non-alphanumeric characters become a single dot.
-    """
+    """Return a lowercase, accent-free, dot-joined slug (``"Ana García"`` -> ``"ana.garcia"``)."""
     decomposed = unicodedata.normalize("NFKD", value)
     ascii_only = decomposed.encode("ascii", "ignore").decode("ascii").lower()
     parts = [part for part in re.split(r"[^a-z0-9]+", ascii_only) if part]
@@ -122,17 +97,10 @@ def _slugify_name(value: str) -> str:
 
 
 def derive_email(row: Mapping[str, Any], from_fields: Sequence[str], fake: Faker) -> str:
-    """Derive a plausible email address from a name-like source field.
+    """Derive a plausible personal email from a name-like source field.
 
-    The first entry of ``from_fields`` is treated as the source name. The local
-    part is a deterministic slug of that name (accents stripped, spaces joined by
-    ``"."``); the domain comes from Faker's free-email-provider list, so the whole
-    address is a pure function of the name value and the seeded Faker instance.
-
-    The domain source is ``free_email_domain`` (e.g. ``"gmail.com"``) rather than a
-    fabricated corporate domain because the field models a personal email address;
-    ``domain_name`` would invent unrelated company domains that read oddly next to a
-    person's name.
+    Local part is a deterministic slug of ``from_fields[0]``; domain comes from Faker's
+    ``free_email_domain`` (a personal, not corporate, address).
 
     Args:
         row: The partially generated row, providing the source field's value.
@@ -156,11 +124,9 @@ register_derivation("email", derive_email)
 
 
 def _child_seed_sequence(base_seed: int, *keys: str) -> np.random.SeedSequence:
-    """Return an independent seed sequence keyed by ``base_seed`` and ``keys``.
+    """Return an independent seed sequence keyed (via SHA-256) by ``base_seed`` and ``keys``.
 
-    The key components are hashed (SHA-256) into the sequence's entropy, so the
-    stream depends only on the *names* passed, never on declaration order. Adding
-    a field therefore leaves every other field's stream unchanged.
+    Depends only on the names passed, never on declaration order.
     """
     digest = hashlib.sha256("::".join(keys).encode("utf-8")).digest()
     key_int = int.from_bytes(digest[:8], "big")
@@ -180,11 +146,10 @@ def _seed_int(seq: np.random.SeedSequence) -> int:
 def _build_datetime_sampler(
     rng: np.random.Generator, rule: DatetimeRule
 ) -> Callable[[], datetime]:
-    """Return a zero-argument sampler for a ``datetime_distribution`` field.
+    """Return a zero-arg sampler for a ``datetime_distribution`` field.
 
-    Day selection is weighted by ``weekday_bias`` (if given); hour selection gives
-    ``hours_peak`` hours a higher weight (if given). Minutes and seconds are
-    uniform. Results are clamped into ``[start, end]``.
+    Days weighted by ``weekday_bias``, hours by ``hours_peak`` (if given); minutes/seconds
+    uniform; results clamped into ``[start, end]``.
     """
     start, end = rule.start, rule.end
     n_days = (end.date() - start.date()).days + 1
@@ -228,11 +193,8 @@ def _normalized_weights(weights: Sequence[float]) -> np.ndarray:
 def _numeric_caster(field: NormalRule | UniformRule) -> Callable[[float], float | int]:
     """Return a post-sampling cast for a numeric rule honouring ``dtype``/``round``.
 
-    The cast is applied *after* the RNG draw, so it never changes the random stream:
-    integer output stays as deterministic as float output for a given seed. Nearest
-    rounding uses :func:`numpy.rint` (round-half-to-even), matching Python's built-in
-    ``round``; ``floor``/``ceil`` are only reachable when a field opts into directed
-    rounding explicitly.
+    Applied after the RNG draw, so it never changes the stream. Nearest rounding uses
+    :func:`numpy.rint` (round-half-to-even).
     """
     if field.dtype != "int":
         return float
@@ -251,14 +213,9 @@ def _numeric_caster(field: NormalRule | UniformRule) -> Callable[[float], float 
 class StructuralGenerator:
     """Deterministically generates the structural fields of a schema.
 
-    Structural generation runs before any LLM stage: for every entity in the
-    schema's :meth:`~sdg.schema.models.Schema.entity_order`, it produces rows whose
-    ``faker`` and ``rule`` fields are filled and whose ``llm`` fields are ``None``.
-    The output is the context a later semantic stage consumes.
-
-    All misconfiguration (unknown Faker providers, unknown derivations, statically
-    unsatisfiable relation constraints) is detected in the constructor — never on
-    row *N* mid-run.
+    Produces rows in ``entity_order`` with ``faker``/``rule`` fields filled and ``llm``
+    fields ``None``. All misconfiguration (unknown providers/derivations, unsatisfiable
+    constraints) is detected in the constructor, never mid-run.
 
     Attributes:
         schema: The validated schema being generated.
@@ -270,16 +227,12 @@ class StructuralGenerator:
 
         Args:
             schema: A validated schema. Its DSL is consumed, never re-validated.
-            seed: Overrides ``schema.seed`` when provided. If both are ``None`` a
-                fixed default is used so output stays deterministic.
+            seed: Overrides ``schema.seed``; a fixed default is used if both are ``None``.
 
         Raises:
             UnknownProviderError: If a ``faker`` field names an unknown provider.
-            UnknownDerivationError: If a ``derived`` field has no registered
-                derivation matching its field name.
-            UnsatisfiableConstraintError: If a relation ``!=`` constraint can never
-                hold (e.g. it must differ from a sibling relation over a target
-                entity that has only one row).
+            UnknownDerivationError: If a ``derived`` field has no registered derivation.
+            UnsatisfiableConstraintError: If a relation ``!=`` constraint can never hold.
         """
         self.schema = schema
         if seed is not None:
@@ -347,8 +300,7 @@ class StructuralGenerator:
         """Generate every entity fully and return all rows grouped per entity.
 
         Returns:
-            A mapping ``{entity_name: [row, ...]}`` in the schema's declared entity
-            order. Rows are plain dicts; ``llm`` fields are present with value
+            ``{entity_name: [row, ...]}`` in declared entity order; ``llm`` fields are
             ``None`` at their declared position.
         """
         collected: GeneratedData = {name: [] for name in self.schema.entities}
@@ -359,10 +311,8 @@ class StructuralGenerator:
     def iter_batches(self, batch_size: int) -> Iterator[tuple[str, list[dict[str, Any]]]]:
         """Yield ``(entity_name, batch)`` pairs of at most ``batch_size`` rows.
 
-        Entities are yielded in dependency-first order; each entity's rows are
-        emitted in row order, chunked into batches. Given the same seed, the
-        concatenation of all batches equals :meth:`generate_all` exactly — batching
-        never changes values or order.
+        Entities in dependency-first order, rows in row order. Concatenating all batches
+        equals :meth:`generate_all` exactly for a given seed.
 
         Args:
             batch_size: Maximum rows per yielded batch. Must be positive.
@@ -383,11 +333,7 @@ class StructuralGenerator:
     def _iter_batches(
         self, batch_size: int | None
     ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
-        """Drive generation across entities, keeping completed entities in memory.
-
-        Referenced entities are generated first (dependency-first order) and stored
-        so relations can resolve foreign keys.
-        """
+        """Drive generation across entities, storing completed ones so relations resolve."""
         generated: GeneratedData = {}
         for ename in self.schema.entity_order():
             rows: list[dict[str, Any]] = []
@@ -443,8 +389,7 @@ class StructuralGenerator:
             index, value = relation_samplers[rname](chosen_index)
             chosen_index[rname] = index
             fk_value[rname] = value
-        # Emit relation keys in declaration order, then field keys in declaration
-        # order (llm fields default to None and keep their position).
+        # Relation keys then field keys, both in declaration order (llm fields keep None).
         for rname in entity.relations:
             row[rname] = fk_value[rname]
         for fname in declared_fields:
@@ -460,8 +405,8 @@ class StructuralGenerator:
     ) -> Callable[[dict[str, Any]], Any]:
         """Return a per-row value producer for a single field.
 
-        Each producer owns an independent random stream (or seeded Faker) keyed by
-        entity and field name, and consumes exactly one draw per row.
+        Each producer owns an independent stream keyed by entity and field name and
+        consumes one draw per row.
         """
         seq = _child_seed_sequence(self.seed, ename, fname)
 
@@ -520,12 +465,10 @@ class StructuralGenerator:
     # -- relations --------------------------------------------------------
 
     def _relation_assignment_order(self, entity: EntityDef) -> list[str]:
-        """Return relation names ordered so a constrained relation follows its target.
+        """Return relation names ordered so a ``!= other`` relation follows ``other``.
 
-        A relation with ``!= other`` must be sampled after ``other`` so the forbidden
-        index is known. This is a dependency-first DFS ordering; mutual constraints
-        (a cycle) fall back to a stable order, which still satisfies the pairwise
-        ``!=`` because the second-assigned relation excludes the first.
+        Dependency-first DFS; a mutual-constraint cycle falls back to a stable order, still
+        satisfying the pairwise ``!=`` since the second-assigned relation excludes the first.
         """
         deps: dict[str, str | None] = {}
         for rname, rel in entity.relations.items():
@@ -562,9 +505,8 @@ class StructuralGenerator:
     ) -> dict[str, Callable[[Mapping[str, int]], tuple[int, Any]]]:
         """Build one foreign-key sampler per relation of ``entity``.
 
-        Each sampler returns ``(target_index, identifying_value)``. Constraints are
-        enforced by constrained sampling from the allowed index pool, never by
-        rejection loops.
+        Each sampler returns ``(target_index, identifying_value)``; constraints are enforced
+        by sampling from the allowed index pool, never by rejection loops.
         """
         samplers: dict[str, Callable[[Mapping[str, int]], tuple[int, Any]]] = {}
         for rname, rel in entity.relations.items():

@@ -1,23 +1,12 @@
 """Does an ``llm`` field's text contradict the structural context it was given?
 
-Structural generation hands the LLM concrete facts (a sender's name, an order's
-code) through the prompt; a coherent free-text field should reflect them. This gate
-catches the case where the model invents a *different* name/entity than the one it
-was told about.
+Catches the model inventing a different name/entity than the one it was told about.
+Callers depend on the :class:`ConsistencyChecker` ABC; :class:`RuleConsistencyChecker`
+is the shipped implementation (an LLM-judge could sit behind the same interface).
 
-Callers depend on the :class:`ConsistencyChecker` abstract base class;
-:class:`RuleConsistencyChecker` is the shipped implementation. An LLM-judge
-implementation can be added later behind the same interface.
-
-Rule-based check
-----------------
-For each of the field's context references explicitly marked ``consistency_anchor``
-in the schema, the referenced value must appear in the generated text. Anchoring is
-opt-in only: a reference is never treated as an anchor unless the schema author sets
-the flag. Matching is case-insensitive and accent-insensitive, and a partial match on
-any token of the value counts (so "Ana García" is satisfied by "garcia" alone). A
-reference whose value is missing from the text entirely fails, and the reason names
-which expected reference was not found.
+The rule-based check requires each context reference flagged ``consistency_anchor`` in
+the schema to appear in the text. Anchoring is opt-in; matching is case- and accent-
+insensitive, and any meaningful token counts ("Ana García" is satisfied by "garcia").
 """
 
 from __future__ import annotations

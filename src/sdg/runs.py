@@ -1,31 +1,19 @@
 """Run lifecycle: async jobs, run state, progress events, graceful cancellation.
 
-This module is the single, framework-agnostic home for *running* a generation and
-observing it while it runs. It deliberately imports **no web framework** — the FastAPI
-layer (:mod:`sdg.interfaces.api`) is a thin adapter over what lives here, and the CLI /
-library drive the very same :func:`sdg.pipeline.generate_dataset` synchronously. There is
-one execution path; the interfaces differ only in ergonomics.
+The single framework-agnostic home for running and observing a generation; the FastAPI
+layer is a thin adapter over it, and the CLI/library drive the same
+:func:`sdg.pipeline.generate_dataset` synchronously.
 
-Design in brief:
+- :class:`RunManager` holds runs in memory, per process (cross-restart persistence is an
+  explicit non-goal; see ``docs/decisions.md``).
+- A run executes as an :mod:`asyncio` task; the synchronous pipeline runs in a worker thread
+  via :func:`asyncio.to_thread` while the coroutine owns lifecycle transitions.
+- Progress fans out through a per-run :class:`~sdg._events.EventBus`, one queue per
+  subscriber, each stream terminated by a final :data:`RunEventType.RUN_COMPLETED`.
+- Cancellation is graceful: a flag the pipeline polls between batches; the summary then
+  reflects partial (delivered-so-far) counts.
 
-- :class:`RunManager` holds runs **in memory, per process**. Persistence across restarts
-  is an explicit non-goal (see ``docs/decisions.md``); adding it would be a logged design
-  decision, not an ad-hoc change here.
-- A run executes as an :mod:`asyncio` task. The pipeline itself is synchronous (it drives
-  the async semantic layer with its own :func:`asyncio.run`), so it runs in a worker
-  thread via :func:`asyncio.to_thread`; the managing coroutine owns all lifecycle state
-  transitions on the event loop.
-- Progress is fanned out through a single per-run :class:`~sdg._events.EventBus` that feeds
-  one :class:`asyncio.Queue` **per subscriber**. Subscribers never steal each other's events;
-  each :meth:`RunManager.subscribe` call gets the full stream from its point of
-  subscription, terminated by a final :data:`RunEventType.RUN_COMPLETED` event.
-- Cancellation is graceful: it sets a flag the pipeline polls between batches, so the
-  in-flight batch finishes and its incremental exports are kept. The run's summary then
-  reflects the *partial* (delivered-so-far) counts, not the originally requested totals.
-
-Secrets: nothing here accepts, stores, logs, or echoes a provider API key. The provider
-is a plain name (see :class:`RunConfig`); ``litellm`` reads credentials from its standard
-environment variables downstream, exactly as for the CLI.
+Secrets: nothing here accepts, stores, logs, or echoes a provider API key.
 """
 
 from __future__ import annotations
@@ -45,8 +33,7 @@ from ._events import EventBus
 from .generators.llm import LLMGenerationConfig
 from .pipeline import GenerationSummary, ProgressEvent, generate_dataset
 
-# The pipeline function's shape, so tests (and any alternative driver) can inject a stub
-# without importing FastAPI or hitting a real provider.
+# The pipeline function's shape, so tests can inject a stub.
 PipelineRunner = Callable[..., GenerationSummary]
 
 
@@ -81,10 +68,9 @@ class RunStatus(str, Enum):
 class RunEventType(str, Enum):
     """The kinds of event a run publishes.
 
-    ``STATUS_CHANGED`` and ``RUN_COMPLETED`` are lifecycle events owned by
-    :class:`RunManager`; ``BATCH_PROGRESS``, ``ROW_GENERATED`` and ``ROW_CURATED`` originate
-    in the pipeline (see :class:`sdg.pipeline.ProgressEvent`) and are mapped through unchanged.
-    ``RUN_COMPLETED`` is always the final event, so a subscriber knows to stop listening.
+    ``STATUS_CHANGED``/``RUN_COMPLETED`` are lifecycle events owned by :class:`RunManager`;
+    the rest originate in the pipeline and are mapped through unchanged. ``RUN_COMPLETED`` is
+    always the final event.
     """
 
     STATUS_CHANGED = "status_changed"
@@ -121,10 +107,7 @@ class RunEvent:
 class RunConfig:
     """The knobs a single run maps onto :func:`sdg.pipeline.generate_dataset`.
 
-    This is the shared config surface for the run-lifecycle layer: the API request body
-    and any programmatic caller populate the same fields, so behaviour cannot diverge
-    between interfaces. It carries **no API key** — provider credentials come from the
-    server environment only.
+    The shared config surface for the run-lifecycle layer; carries no API key.
 
     Attributes:
         seed: Structural-generation seed override; ``None`` keeps the schema's seed.
@@ -151,15 +134,14 @@ class Run:
         id: Opaque run identifier (a UUID hex string).
         status: Current lifecycle state.
         schema_path: Path the run generates from (an inline schema is materialised to a
-            temp file by the API before the run is started).
+            temp file by the API first).
         config: The run's configuration.
         created_at: When the run was registered.
         started_at: When execution began (``None`` until running).
         finished_at: When execution ended (``None`` until terminal).
         output_dir: Directory the run's exports are written to (``None`` until running).
-        summary: The pipeline's own :class:`~sdg.pipeline.GenerationSummary`, reused
-            verbatim — never a reinvented report. On cancellation it holds the partial
-            (delivered-so-far) counts.
+        summary: The pipeline's :class:`~sdg.pipeline.GenerationSummary`; on cancellation it
+            holds the partial counts.
         error: The failure message when ``status`` is ``failed``; otherwise ``None``.
     """
 
@@ -176,14 +158,10 @@ class Run:
 
 
 class RunManager:
-    """In-memory registry and scheduler for runs.
-
-    Cross-restart persistence is an **explicit non-goal**: runs live only in this
-    process's memory. If durable runs are ever needed that is a logged design decision, not
-    an ad-hoc addition here.
+    """In-memory registry and scheduler for runs (cross-restart persistence is a non-goal).
 
     The pipeline function is injected (defaulting to the real one) so tests can drive the
-    full lifecycle with a stub — no network, no provider, no FastAPI.
+    full lifecycle with a stub.
     """
 
     def __init__(
@@ -196,11 +174,9 @@ class RunManager:
 
         Args:
             pipeline_runner: The callable each run executes. Defaults to
-                :func:`sdg.pipeline.generate_dataset`; tests inject a stub of the same
-                shape.
-            output_root: Base directory under which each run gets its own ``<run_id>``
-                output subdirectory. Defaults to a ``sdg-runs`` folder in the system temp
-                directory.
+                :func:`sdg.pipeline.generate_dataset`; tests inject a stub.
+            output_root: Base directory for each run's ``<run_id>`` output subdirectory.
+                Defaults to ``sdg-runs`` in the system temp directory.
         """
         self._pipeline_runner = pipeline_runner
         self._output_root = (
@@ -228,9 +204,7 @@ class RunManager:
     def start(self, schema_path: Union[str, Path], config: RunConfig) -> Run:
         """Register a pending run and schedule its execution, returning immediately.
 
-        Must be called from within a running event loop (the async interfaces satisfy
-        this). The returned run is ``pending``; it transitions to ``running`` as soon as
-        its task starts.
+        Must be called from within a running event loop.
 
         Args:
             schema_path: Path to the schema file the run generates from.
@@ -257,10 +231,9 @@ class RunManager:
     def cancel(self, run_id: str) -> bool:
         """Request graceful cancellation of a run.
 
-        Sets a flag the pipeline polls between batches; the in-flight batch finishes and
-        already-written exports are kept, after which the run settles to ``cancelled`` with
-        a partial summary. Returns ``False`` (with no side effect) if the run is unknown or
-        no longer in a cancellable state.
+        Sets a flag the pipeline polls between batches; the run then settles to
+        ``cancelled`` with a partial summary. Returns ``False`` if the run is unknown or no
+        longer cancellable.
 
         Args:
             run_id: The run to cancel.
@@ -277,11 +250,10 @@ class RunManager:
     async def subscribe(self, run_id: str) -> AsyncIterator[RunEvent]:
         """Yield a run's events from the point of subscription until it terminates.
 
-        Each call gets its own queue, so multiple concurrent subscribers receive the full
-        stream independently. The stream ends after the terminal
-        :data:`RunEventType.RUN_COMPLETED` event. A run that is already terminal (or whose
-        bus is gone) yields a single synthetic ``RUN_COMPLETED`` event so a late subscriber
-        still learns the outcome instead of hanging.
+        Each call gets its own queue, so concurrent subscribers receive the full stream
+        independently. Ends after the terminal :data:`RunEventType.RUN_COMPLETED`; an
+        already-terminal run yields a single synthetic one so a late subscriber still learns
+        the outcome.
 
         Args:
             run_id: The run to observe.
@@ -299,9 +271,8 @@ class RunManager:
 
         queue = bus.subscribe()
         try:
-            # Register the queue first, then check terminality: this closes the race where
-            # the run finishes between the check and the registration. If it is already
-            # terminal we may have missed the real terminal event, so emit a synthetic one.
+            # Register the queue before checking terminality, closing the finish-between race;
+            # if already terminal we may have missed the real event, so emit a synthetic one.
             if run.status.is_terminal:
                 yield self._completed_event(run)
                 return
@@ -325,8 +296,7 @@ class RunManager:
         bus.publish(self._status_event(run))
 
         def emit(event: ProgressEvent) -> None:
-            # Called from the pipeline's worker thread; bridge onto the loop the queues
-            # live on. Timestamped here so the event carries its emission time.
+            # Called from the pipeline's worker thread; bridge onto the queues' loop.
             bus.publish_threadsafe(
                 RunEvent(RunEventType(event.event_type), _now(), event.payload)
             )
@@ -383,10 +353,7 @@ class RunManager:
 
 
 def summary_to_dict(summary: Optional[GenerationSummary]) -> Optional[dict[str, Any]]:
-    """Return a JSON-serialisable view of a :class:`GenerationSummary`.
-
-    Reuses the summary's own fields and computed properties rather than recomputing any
-    metric. Returns ``None`` when there is no summary yet (run not finished).
+    """Return a JSON-serialisable view of a :class:`GenerationSummary`, or ``None``.
 
     Args:
         summary: The run summary, or ``None``.
