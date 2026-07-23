@@ -249,10 +249,26 @@ def test_prompt_carries_the_real_dsl_catalog_and_few_shot_examples() -> None:
     assert "emails_between_people" in prompt
     assert "iot_sensors" in prompt
     assert "tech_support" in prompt
+    # ecommerce_orders is the parent/child example that teaches relation direction.
+    assert "ecommerce_orders" in prompt
 
     # The user's description is in there, and the model is told to emit YAML only.
     assert "a dataset of books" in prompt
     assert "ONLY the YAML document" in prompt
+
+
+def test_prompt_states_relation_directionality_rule_once() -> None:
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    # A relation is spelled out as one-way, with the "has many" side and a concrete example.
+    assert "one-way" in prompt
+    assert 'declaring the relation on the "many" side' in prompt
+    assert "each order belongs to one customer" in prompt
+    # The cycle rule appears exactly once (folded into the concrete mutual/self wording),
+    # not duplicated by a second abstract formulation.
+    assert prompt.count("may not form a cycle") == 1
 
 
 # ---------------------------------------------------------------------------

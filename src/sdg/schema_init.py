@@ -56,15 +56,15 @@ _logger = logging.getLogger(__name__)
 EVENT_ATTEMPT_STARTED = "attempt_started"
 EVENT_ATTEMPT_RESULT = "attempt_result"
 
-# The templates used as few-shot examples, in this order. Three of the six, not all:
-# every template costs ~2 KB of prompt on *every* attempt, and these three already exercise
-# each DSL construct the others recombine — relations with a ``!=`` constraint and llm
-# fields with context refs (emails), a purely structural schema with normal/uniform/datetime
-# rules and no llm field at all (iot_sensors), and single-line vs multi-line llm fields with
-# a consistency anchor on the same entity (tech_support). The remaining three
-# (ecommerce_orders, social_reviews, financial_transactions) demonstrate no construct absent
-# from these, so they would add prompt length without adding grammar coverage.
-_FEW_SHOT_TEMPLATES = ("emails", "iot_sensors", "tech_support")
+# The templates used as few-shot examples, in this order. Four of the six: each teaches a
+# construct the others don't. emails — relations with a ``!=`` constraint and llm fields
+# with context refs; iot_sensors — a purely structural schema (normal/uniform/datetime, no
+# llm); tech_support — single-line vs multi-line llm fields with a consistency anchor; and
+# ecommerce_orders — the parent/child "has many" pattern, with the relation on the "many"
+# side pointing to the "one" (the direction the instructions require, and the one shape a
+# single relation example cannot teach). The remaining two (social_reviews,
+# financial_transactions) add no construct absent from these.
+_FEW_SHOT_TEMPLATES = ("emails", "iot_sensors", "tech_support", "ecommerce_orders")
 
 
 class SchemaInitConfig(BaseModel):
@@ -288,8 +288,16 @@ code fences.
 `generation_type: rule` plus a `rule` naming its distribution.
 - The FIRST field declared on an entity is its identifying field; give every entity a \
 unique id field first (e.g. a `faker` field with `provider: uuid4`).
-- A relation names another entity that must exist in the schema; relations may not form a \
-cycle.
+- A relation names another entity that must exist in the schema and stores a foreign key \
+to ONE row of it (the value of that entity's first identifying field). A relation is \
+one-way: the target entity gets no back-reference to the entity that declares it.
+- Model a "has many" relationship by declaring the relation on the "many" side, pointing \
+to the "one" side — never the reverse. Correct: an `order` entity declares \
+`relations: {customer: {entity: customer}}` (each order belongs to one customer; a \
+customer has many orders). Wrong: putting an `orders` relation on `customer` to say \
+"has many" would make each customer reference a single order.
+- Two entities must not declare relations to each other, and an entity must not relate to \
+itself (relations may not form a cycle).
 - An `llm` field's `prompt` may only interpolate `{placeholders}` that are declared in \
 that field's `context` list: `{field}` for a field of the same row, and \
 `{relation.field}` for a field one relation hop away. A placeholder with no matching \
