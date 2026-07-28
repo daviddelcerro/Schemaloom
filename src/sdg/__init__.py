@@ -1,0 +1,55 @@
+"""Public library API: the same pipeline the CLI and the web UI drive.
+
+Everything exported here is the stable surface; anything else is an implementation
+detail that may move. A one-shot generation is::
+
+    import sdg
+
+    summary = sdg.generate_dataset(
+        "schema.yaml",
+        "out",
+        **sdg.RunConfig(provider="ollama", model="llama3").to_pipeline_kwargs(),
+    )
+    print(summary.format_summary())
+
+:class:`RunConfig` is the shared configuration surface — the CLI, this API and the REST
+layer all express a run as one — so no interface can grow behaviour the others cannot.
+
+Secrets: no entry point here accepts a provider API key; ``litellm`` reads credentials from
+its standard environment variables.
+"""
+
+from importlib.metadata import PackageNotFoundError, version
+
+from .config import RunConfig
+from .generators.llm import LLMGenerationConfig
+from .pipeline import DiscardRecord, GenerationSummary, generate_dataset
+from .runs import RunManager, RunStatus
+from .schema import (
+    Schema,
+    SchemaValidationError,
+    list_templates,
+    load_schema,
+    load_schema_from_dict,
+)
+
+try:
+    __version__ = version("synthetic-data-generator")
+except PackageNotFoundError:  # source checkout without an install
+    __version__ = "0.0.0.dev0"
+
+__all__ = [
+    "DiscardRecord",
+    "GenerationSummary",
+    "LLMGenerationConfig",
+    "RunConfig",
+    "RunManager",
+    "RunStatus",
+    "Schema",
+    "SchemaValidationError",
+    "__version__",
+    "generate_dataset",
+    "list_templates",
+    "load_schema",
+    "load_schema_from_dict",
+]
