@@ -17,7 +17,7 @@ export const DEFAULT_MODEL = {
   ollama: "llama3",
   openai: "gpt-4o-mini",
   anthropic: "claude-3-5-haiku",
-  gemini: "gemini-1.5-flash",
+  gemini: "gemini-3.5-flash-lite",
 };
 
 /**
