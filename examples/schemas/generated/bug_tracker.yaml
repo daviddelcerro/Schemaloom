@@ -1,0 +1,98 @@
+name: software_bug_tracker
+seed: 101
+
+entities:
+  users:
+    count: 20
+    fields:
+      user_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+      role:
+        generation_type: rule
+        rule: categorical
+        choices: [developer, QA, product_manager]
+        weights: [0.6, 0.3, 0.1]
+
+  projects:
+    count: 5
+    fields:
+      project_id:
+        generation_type: faker
+        provider: uuid4
+      name:
+        generation_type: faker
+        provider: catch_phrase
+      programming_language:
+        generation_type: rule
+        rule: categorical
+        choices: [Python, JavaScript, Go, Rust, Java]
+        weights: [0.35, 0.3, 0.15, 0.1, 0.1]
+
+  issues:
+    count: 60
+    relations:
+      project:
+        entity: projects
+      reporter:
+        entity: users
+      developer:
+        entity: users
+        constraint: "!= reporter"
+    fields:
+      issue_id:
+        generation_type: faker
+        provider: uuid4
+      priority:
+        generation_type: rule
+        rule: categorical
+        choices: [low, medium, high, critical]
+        weights: [0.4, 0.35, 0.2, 0.05]
+      status:
+        generation_type: rule
+        rule: categorical
+        choices: [open, in_progress, resolved, closed]
+        weights: [0.15, 0.25, 0.4, 0.2]
+      created_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-10-31T23:59:59
+        weekday_bias: [1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.2]
+        hours_peak: [9, 10, 11, 14, 15, 16]
+      description:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a detailed 2-3 sentence description for a software bug in the
+          {project.name} project (written in {project.programming_language}).
+          The bug has {priority} priority.
+          Describe the expected behavior versus the actual error encountered,
+          keeping the tone technical and objective. Do not state your own name
+          or use bracketed placeholders like [Error] or [Version].
+        context:
+          - project.name
+          - project.programming_language
+          - priority
+      resolution_note:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a concise resolution note (1-2 sentences) explaining how the bug
+          reported by {reporter.full_name} for the {project.name} project was
+          fixed by the developer {developer.full_name}.
+          Mention a code fix, patch, or configuration update.
+          Output ONLY the resolution note text; do not include any sign-offs or
+          "Note:" prefixes.
+        context:
+          - relation: reporter
+            field: full_name
+            consistency_anchor: true
+          - project.name
+          - developer.full_name

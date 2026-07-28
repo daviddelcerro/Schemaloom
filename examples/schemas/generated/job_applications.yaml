@@ -1,0 +1,89 @@
+name: job_applications
+seed: 123
+
+entities:
+  candidates:
+    count: 30
+    fields:
+      candidate_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+      years_of_experience:
+        generation_type: rule
+        rule: uniform
+        low: 0
+        high: 15
+        dtype: int
+      seniority:
+        generation_type: rule
+        rule: categorical
+        choices: [junior, mid, senior, lead]
+        weights: [0.3, 0.4, 0.2, 0.1]
+
+  roles:
+    count: 10
+    fields:
+      role_id:
+        generation_type: faker
+        provider: uuid4
+      title:
+        generation_type: faker
+        provider: job
+      department:
+        generation_type: rule
+        rule: categorical
+        choices: [engineering, product, design, marketing, sales]
+        weights: [0.35, 0.2, 0.15, 0.15, 0.15]
+      employment_type:
+        generation_type: rule
+        rule: categorical
+        choices: [full_time, part_time, contract]
+        weights: [0.8, 0.1, 0.1]
+
+  applications:
+    count: 60
+    relations:
+      candidate:
+        entity: candidates
+      role:
+        entity: roles
+    fields:
+      application_id:
+        generation_type: faker
+        provider: uuid4
+      status:
+        generation_type: rule
+        rule: categorical
+        choices: [applied, screening, interviewing, offered, rejected]
+        weights: [0.2, 0.3, 0.2, 0.1, 0.2]
+      applied_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-10-31T23:59:59
+        weekday_bias: [1.0, 1.0, 1.0, 1.0, 0.8, 0.2, 0.2]
+        hours_peak: [9, 10, 11, 14, 15, 16]
+      screening_note:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a short recruiter screening note (2-3 sentences) regarding the
+          application of {candidate.full_name} for the {role.title} role
+          in the {role.department} department. The candidate has
+          {candidate.years_of_experience} years of experience and is applying at a
+          {candidate.seniority} level. Keep the tone professional, objective, and
+          evaluative, mentioning strengths or potential gaps.
+        context:
+          - relation: candidate
+            field: full_name
+            consistency_anchor: true
+          - role.title
+          - role.department
+          - candidate.years_of_experience
+          - candidate.seniority

@@ -1,0 +1,77 @@
+name: anuncios_inmobiliarios_espana
+seed: 123
+
+entities:
+  agencias:
+    count: 10
+    fields:
+      agencia_id:
+        generation_type: faker
+        provider: uuid4
+      nombre_agencia:
+        generation_type: faker
+        provider: company
+      telefono:
+        generation_type: faker
+        provider: phone_number
+      ciudad_sede:
+        generation_type: faker
+        provider: city
+        locale: es_ES
+
+  inmuebles:
+    count: 50
+    relations:
+      agencia:
+        entity: agencias
+    fields:
+      inmueble_id:
+        generation_type: faker
+        provider: uuid4
+      tipo:
+        generation_type: rule
+        rule: categorical
+        choices: [piso, chalet,atico, estudio, duplex]
+        weights: [0.5, 0.2, 0.1, 0.1, 0.1]
+      ciudad:
+        generation_type: faker
+        provider: city
+        locale: es_ES
+      precio:
+        generation_type: rule
+        rule: uniform
+        low: 60000.0
+        high: 450000.0
+        dtype: int
+      metros_cuadrados:
+        generation_type: rule
+        rule: uniform
+        low: 45.0
+        high: 250.0
+        dtype: int
+      habitaciones:
+        generation_type: rule
+        rule: uniform
+        low: 1.0
+        high: 5.0
+        dtype: int
+      texto_anuncio:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Escribe un anuncio inmobiliario atractivo en espanol (2-3 parrafos cortos)
+          para un {tipo} situado en {ciudad}, comercializado por la agencia
+          {agencia.nombre_agencia}. El inmueble tiene {metros_cuadrados} metros
+          cuadrados, {habitaciones} habitaciones y un precio de {precio} euros.
+          Describe los puntos fuertes de la vivienda, la iluminacion y la zona,
+          variando el tono entre elegante, acogedor o practico. No incluyas
+          etiquetas ni titulos como "Anuncio:".
+        context:
+          - tipo
+          - ciudad
+          - relation: agencia
+            field: nombre_agencia
+            consistency_anchor: true
+          - metros_cuadrados
+          - habitaciones
+          - precio

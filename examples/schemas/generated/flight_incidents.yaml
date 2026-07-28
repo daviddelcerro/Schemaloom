@@ -1,0 +1,84 @@
+name: airline_flight_incidents
+seed: 123
+
+entities:
+  aircraft:
+    count: 10
+    fields:
+      aircraft_id:
+        generation_type: faker
+        provider: uuid4
+      model:
+        generation_type: faker
+        provider: company
+      airline:
+        generation_type: faker
+        provider: company
+      capacity:
+        generation_type: rule
+        rule: uniform
+        low: 120
+        high: 350
+        dtype: int
+
+  flights:
+    count: 50
+    relations:
+      aircraft:
+        entity: aircraft
+    fields:
+      flight_id:
+        generation_type: faker
+        provider: uuid4
+      flight_number:
+        generation_type: faker
+        provider: numerify
+      origin:
+        generation_type: faker
+        provider: city
+      destination:
+        generation_type: faker
+        provider: city
+      departure_date:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59
+      delay_minutes:
+        generation_type: rule
+        rule: uniform
+        low: 0
+        high: 240
+        dtype: int
+
+  incident_reports:
+    count: 35
+    relations:
+      flight:
+        entity: flights
+    fields:
+      report_id:
+        generation_type: faker
+        provider: uuid4
+      severity:
+        generation_type: rule
+        rule: categorical
+        choices: [minor, moderate, severe]
+        weights: [0.6, 0.3, 0.1]
+      description:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a 3-4 sentence incident report written by the duty officer about
+          flight {flight.flight_number} from {flight.origin} to
+          {flight.destination}, which experienced a delay of
+          {flight.delay_minutes} minutes. The reported severity is
+          {severity}. Describe the operational cause of the delay or incident,
+          such as weather, mechanical checks, or air traffic control flow, and
+          note the resolution or current status.
+        context:
+          - flight.flight_number
+          - flight.origin
+          - flight.destination
+          - flight.delay_minutes
+          - severity

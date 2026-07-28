@@ -1,0 +1,99 @@
+name: software_bug_tracker
+seed: 101
+
+entities:
+  users:
+    count: 20
+    fields:
+      user_id:
+        generation_type: faker
+        provider: uuid4
+      full_name:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+      role:
+        generation_type: rule
+        rule: categorical
+        choices: [developer, reporter, qa, product_manager]
+        weights: [0.5, 0.3, 0.1, 0.1]
+
+  projects:
+    count: 5
+    fields:
+      project_id:
+        generation_type: faker
+        provider: uuid4
+      project_name:
+        generation_type: faker
+        provider: catch_phrase
+      language:
+        generation_type: rule
+        rule: categorical
+        choices: [Python, JavaScript, Go, Rust, Java]
+        weights: [0.35, 0.3, 0.15, 0.1, 0.1]
+
+  issues:
+    count: 60
+    relations:
+      project:
+        entity: projects
+      reporter:
+        entity: users
+      assignee:
+        entity: users
+        constraint: "!= reporter"
+    fields:
+      issue_id:
+        generation_type: faker
+        provider: uuid4
+      priority:
+        generation_type: rule
+        rule: categorical
+        choices: [low, medium, high, critical]
+        weights: [0.4, 0.35, 0.2, 0.05]
+      status:
+        generation_type: rule
+        rule: categorical
+        choices: [open, in_progress, resolved, closed]
+        weights: [0.2, 0.2, 0.4, 0.2]
+      created_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-10-31T23:59:59
+        weekday_bias: [1.0, 1.0, 1.0, 1.0, 1.0, 0.2, 0.2]
+        hours_peak: [9, 10, 11, 14, 15, 16]
+      description:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Write a short bug description (2-3 sentences) for a software issue in the
+          {project.project_name} project (written in {project.language}).
+          The bug has {priority} priority. First person, casual tone, as if written by
+          the reporter. Do not state your own name — you are the person writing.
+          Vary the exact symptoms, error messages, and steps to reproduce.
+          Output ONLY the bug description text: no greetings, no signatures.
+        context:
+          - project.project_name
+          - project.language
+          - priority
+      resolution_note:
+        generation_type: llm
+        single_line: false
+        when:
+          field: status
+          in: [resolved, closed]
+        prompt: >
+          Write a concise resolution note (1-2 sentences) explaining how the issue
+          in {project.project_name} was fixed. It was handled by the assignee
+          with priority {priority}. Mention a technical detail, commit reference,
+          or patch applied. Output ONLY the resolution note text.
+        context:
+          - project.project_name
+          - priority
+          - relation: assignee
+            field: full_name
+            consistency_anchor: true
