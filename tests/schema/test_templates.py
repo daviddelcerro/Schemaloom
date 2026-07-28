@@ -14,10 +14,12 @@ EXPECTED_NAMES = [
     "tech_support",
     "social_reviews",
     "financial_transactions",
+    "soporte_tecnico",
+    "pedidos_online",
 ]
 
 
-def test_catalog_has_the_six_templates_in_order() -> None:
+def test_catalog_has_every_template_in_order() -> None:
     names = [template["name"] for template in list_templates()]
     assert names == EXPECTED_NAMES
 
@@ -53,6 +55,34 @@ def test_template_content_validates_as_a_file(name: str, tmp_path: Path) -> None
     path.write_text(template["content"], encoding="utf-8")
 
     assert load_schema(path).name
+
+
+@pytest.mark.parametrize("name", ["soporte_tecnico", "pedidos_online"])
+def test_spanish_templates_declare_the_locale_once_at_schema_level(name: str) -> None:
+    """The point of these two: one `locale` key, and no faker field repeating it."""
+    template = next(entry for entry in list_templates() if entry["name"] == name)
+    raw = yaml.safe_load(template["content"])
+
+    assert raw["locale"] == "es_ES"
+    for entity in raw["entities"].values():
+        for field in entity["fields"].values():
+            assert "locale" not in field
+
+
+def test_spanish_templates_generate_spanish_values() -> None:
+    """A locale nobody applies is a locale that does nothing — check it reaches the data."""
+    from sdg.generators.structural import StructuralGenerator
+
+    template = next(e for e in list_templates() if e["name"] == "soporte_tecnico")
+    schema = load_schema_from_dict(yaml.safe_load(template["content"]))
+    for entity in schema.entities.values():
+        entity.count = 8
+
+    rows = StructuralGenerator(schema, seed=21).generate_all()
+
+    # Spain's country code is the cheapest locale-specific assertion available: it appears
+    # in every es_ES phone number and in no en_US one.
+    assert all(row["telefono"].startswith("+34") for row in rows["clientes"])
 
 
 def test_returned_mappings_are_copies_and_do_not_corrupt_the_cache() -> None:

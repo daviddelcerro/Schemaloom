@@ -1,0 +1,91 @@
+# One `locale` at the top: every faker field below (names, emails, companies, phones) comes
+# out of the same country. Setting it field by field is what produces a half-translated
+# dataset — Spanish cities next to US phone numbers in the same row.
+name: soporte_tecnico
+seed: 21
+locale: es_ES
+entities:
+  agentes:
+    count: 5
+    fields:
+      agente_id:
+        generation_type: faker
+        provider: uuid4
+      nombre_completo:
+        generation_type: faker
+        provider: name
+      equipo:
+        generation_type: rule
+        rule: categorical
+        choices: [facturacion, tecnico, cuentas]
+        weights: [0.34, 0.33, 0.33]
+
+  clientes:
+    count: 20
+    fields:
+      cliente_id:
+        generation_type: faker
+        provider: uuid4
+      nombre_completo:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+      telefono:
+        generation_type: faker
+        provider: phone_number
+
+  tickets:
+    count: 50
+    relations:
+      agente:
+        entity: agentes
+      cliente:
+        entity: clientes
+    fields:
+      ticket_id:
+        generation_type: faker
+        provider: uuid4
+      prioridad:
+        generation_type: rule
+        rule: categorical
+        choices: [baja, media, alta, urgente]
+        weights: [0.4, 0.35, 0.2, 0.05]
+      categoria:
+        generation_type: rule
+        rule: categorical
+        choices: [facturacion, error, nueva_funcion, acceso_cuenta]
+        weights: [0.3, 0.3, 0.2, 0.2]
+      asunto:
+        generation_type: llm
+        single_line: true
+        prompt: >
+          Escribe el asunto de un ticket de soporte, en una sola línea, para una
+          incidencia de tipo {categoria} con prioridad {prioridad}. Sin saludo y
+          sin firma: solo el asunto, tal y como lo escribiría un cliente en
+          español de España. Nombra la cosa concreta que ha fallado; nunca uses
+          marcadores entre corchetes como [Número de pedido] o [Fecha].
+        context:
+          - categoria
+          - prioridad
+      descripcion:
+        generation_type: llm
+        single_line: false
+        prompt: >
+          Escribe la descripción de un ticket de soporte, de 2 o 3 frases, como
+          si la escribiera el cliente {cliente.nombre_completo} sobre una
+          incidencia de tipo {categoria}. En primera persona, tono coloquial, en
+          español de España, sin saludo ni despedida. No digas tu propio nombre:
+          tú eres quien escribe. Varía el síntoma, el dispositivo o la pantalla
+          implicada y el grado de enfado entre unos tickets y otros.
+        context:
+          # No consistency_anchor: the customer is the *author* here, and people do not
+          # name themselves in their own ticket.
+          - cliente.nombre_completo
+          - categoria
+      creado_en:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59

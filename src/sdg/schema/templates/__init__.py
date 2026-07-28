@@ -21,6 +21,8 @@ _DESCRIPTIONS: dict[str, str] = {
     "tech_support": "a single-line and a multi-line LLM field on the same entity",
     "social_reviews": "a three-entity chain, with LLM text generated at two of its levels",
     "financial_transactions": "a boolean categorical flag next to a single-line LLM memo",
+    "soporte_tecnico": "Spanish (es_ES): one schema-wide locale covering every faker field",
+    "pedidos_online": "Spanish (es_ES): a review that only exists once the order is delivered",
 }
 
 

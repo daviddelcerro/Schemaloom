@@ -1,0 +1,110 @@
+# One `locale` at the top covers every faker field (names, emails, companies, addresses).
+# Product names are a categorical on purpose: the Faker "buzzword" providers (catch_phrase,
+# bs) ignore the locale and return English marketing filler, which then leaks into the
+# review text as a product nobody sells.
+name: pedidos_online
+seed: 42
+locale: es_ES
+entities:
+  clientes:
+    count: 20
+    fields:
+      cliente_id:
+        generation_type: faker
+        provider: uuid4
+      nombre_completo:
+        generation_type: faker
+        provider: name
+      email:
+        generation_type: faker
+        provider: email
+      ciudad:
+        generation_type: faker
+        provider: city
+      alta_en:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2024-01-01T00:00:00
+        end: 2025-06-30T23:59:59
+        weekday_bias: [1.0, 1.0, 1.0, 1.0, 1.0, 0.6, 0.6]
+
+  productos:
+    count: 15
+    fields:
+      producto_id:
+        generation_type: faker
+        provider: uuid4
+      nombre:
+        generation_type: rule
+        rule: categorical
+        choices:
+          - auriculares inalámbricos
+          - cafetera de cápsulas
+          - zapatillas de running
+          - mochila de senderismo
+          - monitor de 27 pulgadas
+          - sartén antiadherente
+          - teclado mecánico
+        weights: [0.15, 0.15, 0.15, 0.15, 0.15, 0.1, 0.15]
+      # No separate `categoria` field: it would be drawn independently of `nombre`, and
+      # independent fields contradict each other — "auriculares inalámbricos" in category
+      # "ropa". With real product names the category is already implied by the name.
+      # The catalog is deliberately narrow: one price range has to be plausible for every
+      # product in it, since `precio_euros` is drawn independently of `nombre`. Add a
+      # cookbook here and the same range starts pricing it at 158 euros.
+      precio_euros:
+        generation_type: rule
+        rule: uniform
+        low: 20.0
+        high: 250.0
+
+  pedidos:
+    count: 40
+    relations:
+      cliente:
+        entity: clientes
+      producto:
+        entity: productos
+    fields:
+      pedido_id:
+        generation_type: faker
+        provider: uuid4
+      unidades:
+        generation_type: rule
+        rule: uniform
+        low: 1
+        high: 5
+        dtype: int
+      estado:
+        generation_type: rule
+        rule: categorical
+        choices: [pendiente, enviado, entregado, cancelado]
+        weights: [0.15, 0.25, 0.55, 0.05]
+      fecha_pedido:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59
+        weekday_bias: [0.8, 0.8, 0.8, 0.8, 1.0, 1.4, 1.2]
+        hours_peak: [10, 11, 12, 19, 20, 21]
+      resena:
+        generation_type: llm
+        single_line: false
+        # Nobody reviews an order that never arrived: without `when`, a cancelled order
+        # gets a review praising the delivery.
+        when: {field: estado, in: [entregado]}
+        prompt: >
+          Escribe una reseña breve y realista (2 o 3 frases) en español de España
+          sobre el producto "{producto.nombre}", para un pedido de {unidades}
+          unidad(es) que ya se ha entregado y que costó {producto.precio_euros}
+          euros por unidad. Varía el tono y el foco entre reseñas: unas
+          entusiastas, otras tibias, otras centradas en el envío o en el precio.
+        context:
+          # The prompt invites the review to talk about price, so the price is in the
+          # context: a fact the text may state but the row does not supply is a fact the
+          # model invents, and an invented price contradicts the order silently.
+          - relation: producto
+            field: nombre
+            consistency_anchor: true
+          - producto.precio_euros
+          - unidades
