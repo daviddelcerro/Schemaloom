@@ -1,5 +1,8 @@
 """Command-line interface: a thin typer wrapper over the same pipeline.
 
+Flags are collected into the shared :class:`~sdg.config.RunConfig` — the same object the
+REST layer and the library build — so the three interfaces express exactly the same run.
+
 Two commands: ``sdg generate <schema_path>`` runs the full pipeline and writes the
 dataset; ``sdg validate <schema_path>`` only loads and validates a schema, reporting its
 generation order. ``generate`` reuses the pipeline's INFO logging (``--quiet``/``--verbose``
@@ -19,7 +22,7 @@ from typing import Optional
 
 import typer
 
-from ..generators.llm import LLMGenerationConfig
+from ..config import RunConfig
 from ..pipeline import GenerationSummary, generate_dataset
 from ..schema.loader import SchemaValidationError, load_schema
 from ..schema.models import Schema
@@ -51,6 +54,7 @@ class OutputFormat(str, Enum):
     JSON = "json"
     PARQUET = "parquet"
     HF = "hf"
+    SQL = "sql"
 
 
 def _configure_logging(*, quiet: bool, verbose: bool) -> None:
@@ -157,6 +161,14 @@ def generate(
         "--format",
         help="Export format.",
     ),
+    target: Optional[str] = typer.Option(
+        None,
+        "--target",
+        help=(
+            "Destination for a publishing format: a Hub repo (owner/name) for --format hf, "
+            "a SQLAlchemy URL for --format sql. Omit to stay local."
+        ),
+    ),
     rows: Optional[list[str]] = typer.Option(
         None,
         "--rows",
@@ -179,17 +191,17 @@ def generate(
     entity is a success.
     """
     try:
-        row_overrides = _parse_row_overrides(rows)
-        provider_config = LLMGenerationConfig(provider=provider.value, model=model)
-        _configure_logging(quiet=quiet, verbose=verbose)
-        summary = generate_dataset(
-            schema_path,
-            output_dir,
+        # The same RunConfig the API and library express, so the three cannot drift.
+        config = RunConfig(
             seed=seed,
-            row_overrides=row_overrides,
-            provider_config=provider_config,
+            row_overrides=_parse_row_overrides(rows),
+            provider=provider.value,
+            model=model,
             output_format=output_format.value,
+            output_target=target,
         )
+        _configure_logging(quiet=quiet, verbose=verbose)
+        summary = generate_dataset(schema_path, output_dir, **config.to_pipeline_kwargs())
     except typer.Exit:
         raise
     except FileNotFoundError as exc:

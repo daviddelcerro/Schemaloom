@@ -118,6 +118,36 @@ def test_create_run_with_inline_schema_returns_201(
     assert "key" not in json.dumps(body).lower()
 
 
+def test_create_run_carries_the_output_target_into_the_run_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
+    with TestClient(api_module.app) as client:
+        response = client.post(
+            "/runs",
+            json={
+                "schema": _MINI_SCHEMA,
+                "output_format": "sql",
+                "output_target": "sqlite:///dataset.db",
+            },
+        )
+
+    assert response.status_code == 201
+    config = response.json()["config"]
+    assert config["output_format"] == "sql"
+    assert config["output_target"] == "sqlite:///dataset.db"
+
+
+def test_create_run_defaults_the_output_target_to_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
+    with TestClient(api_module.app) as client:
+        response = client.post("/runs", json={"schema": _MINI_SCHEMA})
+
+    assert response.json()["config"]["output_target"] is None
+
+
 def test_create_run_with_string_schema_is_accepted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

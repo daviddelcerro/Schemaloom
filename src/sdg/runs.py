@@ -23,15 +23,26 @@ import tempfile
 import threading
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
 from ._events import EventBus
-from .generators.llm import LLMGenerationConfig
+from .config import RunConfig
 from .pipeline import GenerationSummary, ProgressEvent, generate_dataset
+
+__all__ = [
+    "Run",
+    "RunConfig",
+    "RunEvent",
+    "RunEventType",
+    "RunManager",
+    "RunStatus",
+    "run_to_dict",
+    "summary_to_dict",
+]
 
 # The pipeline function's shape, so tests can inject a stub.
 PipelineRunner = Callable[..., GenerationSummary]
@@ -101,29 +112,6 @@ class RunEvent:
             "timestamp": self.timestamp.isoformat(),
             "payload": self.payload,
         }
-
-
-@dataclass
-class RunConfig:
-    """The knobs a single run maps onto :func:`sdg.pipeline.generate_dataset`.
-
-    The shared config surface for the run-lifecycle layer; carries no API key.
-
-    Attributes:
-        seed: Structural-generation seed override; ``None`` keeps the schema's seed.
-        row_overrides: Per-entity row-count overrides, applied to the loaded schema.
-        provider: LLM provider name passed to ``litellm`` (e.g. ``"ollama"``).
-        model: Model name within that provider.
-        output_format: Export format identifier (only ``"jsonl"`` today).
-        batch_size: Rows per generation/curation/export batch.
-    """
-
-    seed: Optional[int] = None
-    row_overrides: dict[str, int] = field(default_factory=dict)
-    provider: str = "ollama"
-    model: str = "llama3"
-    output_format: str = "jsonl"
-    batch_size: int = 50
 
 
 @dataclass
@@ -306,13 +294,7 @@ class RunManager:
                 self._pipeline_runner,
                 run.schema_path,
                 run.output_dir,
-                seed=run.config.seed,
-                row_overrides=run.config.row_overrides,
-                provider_config=LLMGenerationConfig(
-                    provider=run.config.provider, model=run.config.model
-                ),
-                batch_size=run.config.batch_size,
-                output_format=run.config.output_format,
+                **run.config.to_pipeline_kwargs(),
                 progress=emit,
                 cancel_check=cancel_event.is_set,
             )
@@ -408,6 +390,7 @@ def run_to_dict(run: Run) -> dict[str, Any]:
             "provider": run.config.provider,
             "model": run.config.model,
             "output_format": run.config.output_format,
+            "output_target": run.config.output_target,
             "batch_size": run.config.batch_size,
         },
         "created_at": run.created_at.isoformat(),

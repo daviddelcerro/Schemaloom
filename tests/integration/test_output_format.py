@@ -128,6 +128,44 @@ def test_hf_format_saves_dataset_and_card(tmp_path: Path) -> None:
     assert "mini" in (out_dir / "README.md").read_text(encoding="utf-8")
 
 
+def test_sql_format_writes_a_sqlite_database(tmp_path: Path) -> None:
+    from sqlalchemy import create_engine, text
+
+    out_dir = _run(tmp_path, "sql")
+    path = out_dir / "dataset.db"
+    assert path.exists()
+    engine = create_engine(f"sqlite:///{path.as_posix()}")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM user")).scalar_one() == 4
+    engine.dispose()
+
+
+def test_sql_output_target_overrides_the_default_database(tmp_path: Path) -> None:
+    from sqlalchemy import create_engine, text
+
+    target = tmp_path / "elsewhere.db"
+    out_dir = tmp_path / "sql-target"
+    model = _HashEmbeddingModel()
+    generate_dataset(
+        _write_schema(tmp_path),
+        out_dir,
+        seed=_SEED,
+        provider_config=LLMGenerationConfig(provider="openai", model="gpt-4o-mini"),
+        provider=_EchoProvider(),
+        output_format="sql",
+        output_target=f"sqlite:///{target.as_posix()}",
+        deduplicator=SemanticDeduplicator(model=model),
+        diversity_analyzer=DiversityAnalyzer(model=model),
+    )
+
+    assert target.exists()
+    assert not (out_dir / "dataset.db").exists()
+    engine = create_engine(f"sqlite:///{target.as_posix()}")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM user")).scalar_one() == 4
+    engine.dispose()
+
+
 def test_unknown_format_raises_value_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown output_format"):
         generate_dataset(

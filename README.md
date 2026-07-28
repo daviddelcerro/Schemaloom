@@ -63,8 +63,18 @@ sdg generate examples/schemas/people.yaml --output-dir out --rows person=20
 
 This writes `out/person.jsonl` and prints a run summary. Useful flags:
 `--seed` (override the schema seed), `--rows entity=N` (per-entity count override,
-repeatable), `--format` (currently `jsonl`), and `--quiet` / `--verbose` for progress
-output. The command exits non-zero only if an entity delivered zero usable rows.
+repeatable), `--format` (`jsonl`, `csv`, `json`, `parquet`, `hf`, `sql`), `--target`
+(destination for the publishing formats — a Hub repo for `hf`, a SQLAlchemy URL for
+`sql`), and `--quiet` / `--verbose` for progress output. The command exits non-zero only
+if an entity delivered zero usable rows.
+
+`parquet` and `hf` are optional extras (`pip install synthetic-data-generator[parquet]`
+/ `[hf]`); `sql` needs nothing extra and writes a SQLite `dataset.db` in the output
+directory unless `--target` names another database:
+
+```bash
+sdg generate examples/schemas/people.yaml --format sql --target postgresql+psycopg://user@host/db
+```
 
 Schemas with `llm` fields (e.g. `examples/schemas/emails.yaml`) call an LLM for their
 free-text fields, so `generate` needs a provider and credentials. Select the provider
@@ -79,6 +89,27 @@ sdg generate examples/schemas/emails.yaml --provider openai --model gpt-4o-mini
 Running locally from a source checkout (before installing the package), use
 `python -m sdg` in place of `sdg`, e.g. `python -m sdg validate examples/schemas/emails.yaml`.
 
+## Python library
+
+The same pipeline, programmatically. `RunConfig` is the shared configuration object —
+the CLI and the REST API build the same one — and `to_pipeline_kwargs()` maps it onto
+`generate_dataset`:
+
+```python
+import sdg
+
+config = sdg.RunConfig(provider="openai", model="gpt-4o-mini", output_format="jsonl")
+summary = sdg.generate_dataset("examples/schemas/emails.yaml", "out", **config.to_pipeline_kwargs())
+
+print(summary.format_summary())
+print(summary.rows_delivered, summary.discard_count)
+```
+
+The public surface is what `sdg` exports: `generate_dataset`, `GenerationSummary`,
+`DiscardRecord`, `RunConfig`, `RunManager`, `RunStatus`, `LLMGenerationConfig`,
+`load_schema`, `load_schema_from_dict`, `Schema`, `SchemaValidationError`,
+`list_templates`.
+
 ## REST API
 
 The same pipeline is exposed as an async, stateful HTTP service. Start it with:
@@ -90,7 +121,8 @@ uvicorn sdg.interfaces.api:app --reload
 Endpoints:
 
 - `POST /validate` — validate an inline schema; returns counts, generation order, and structured errors.
-- `POST /runs` — start a run (inline schema + config); returns the run id.
+- `POST /runs` — start a run (inline schema + config, including `output_format` and the
+  optional `output_target`); returns the run id.
 - `GET /runs` — list runs.
 - `GET /runs/{id}` — current run state and summary.
 - `GET /runs/{id}/events` — Server-Sent Events stream of progress (batch/row/status).

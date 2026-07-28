@@ -281,6 +281,37 @@ def test_generate_unknown_entity_override_reports_clean_error(
     assert "Traceback" not in result.output
 
 
+def test_generate_sql_format_writes_to_the_target_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import create_engine, text
+
+    _patch_pipeline(monkeypatch, _EchoProvider())
+    schema_path = _write_llm_schema(tmp_path, user_count=3, post_count=4)
+    target = tmp_path / "cli.db"
+
+    result = runner.invoke(
+        app,
+        [
+            "generate",
+            str(schema_path),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--format",
+            "sql",
+            "--target",
+            f"sqlite:///{target.as_posix()}",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert target.exists()
+    engine = create_engine(f"sqlite:///{target.as_posix()}")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM user")).scalar_one() == 3
+    engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # --debug
 # ---------------------------------------------------------------------------

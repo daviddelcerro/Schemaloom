@@ -16,8 +16,18 @@ const GAP_PX = 3;
  * @param {boolean} [props.radio]  True for a single-choice *setting* (radiogroup semantics);
  *   false for a view toggle, which is a pressed button, not a value being chosen.
  * @param {boolean} [props.mono]   Render labels in mono (values from the data domain).
+ * @param {boolean} [props.full]  Span the container instead of sizing to the labels. Needed
+ *   once a control has enough segments that its natural width overflows the lane.
  */
-export default function Segmented({ label, value, options, onChange, radio = false, mono = false }) {
+export default function Segmented({
+  label,
+  value,
+  options,
+  onChange,
+  radio = false,
+  mono = false,
+  full = false,
+}) {
   const index = Math.max(
     0,
     options.findIndex(([optionValue]) => optionValue === value),
@@ -27,7 +37,10 @@ export default function Segmented({ label, value, options, onChange, radio = fal
     <div
       role={radio ? "radiogroup" : "group"}
       aria-label={label}
-      className="relative inline-grid w-fit auto-cols-fr grid-flow-col rounded-md bg-line-divider p-[3px]"
+      className={[
+        "relative auto-cols-fr grid-flow-col rounded-md bg-line-divider p-[3px]",
+        full ? "grid w-full" : "inline-grid w-fit",
+      ].join(" ")}
       style={{ gap: `${GAP_PX}px` }}
     >
       <span
@@ -48,7 +61,8 @@ export default function Segmented({ label, value, options, onChange, radio = fal
             {...state}
             onClick={() => onChange(optionValue)}
             className={[
-              "relative z-10 rounded px-4 py-1.5 text-caption font-semibold transition-colors",
+              "relative z-10 rounded py-1.5 text-caption font-semibold transition-colors",
+              full ? "px-2" : "px-4",
               "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-line-focus",
               mono ? "font-mono" : "",
               active ? "text-ink-primary" : "text-ink-secondary hover:text-ink-primary",

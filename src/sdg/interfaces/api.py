@@ -69,6 +69,8 @@ class CreateRunRequest(BaseModel):
         provider: LLM provider name (from the shared provider enum).
         model: Model name within the provider.
         output_format: Export format.
+        output_target: Destination for a publishing format — a Hub repo for ``hf``, a
+            SQLAlchemy URL for ``sql``; ``None`` keeps the output local.
         batch_size: Rows per batch.
     """
 
@@ -81,6 +83,7 @@ class CreateRunRequest(BaseModel):
     provider: Provider = Provider.OLLAMA
     model: str = "llama3"
     output_format: OutputFormat = OutputFormat.JSONL
+    output_target: Optional[str] = None
     batch_size: int = Field(default=50, gt=0)
 
 
@@ -327,6 +330,7 @@ async def create_run(request: CreateRunRequest) -> dict[str, Any]:
         provider=request.provider.value,
         model=request.model,
         output_format=request.output_format.value,
+        output_target=request.output_target,
         batch_size=request.batch_size,
     )
     run = manager.start(schema_path, config)

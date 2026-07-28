@@ -84,4 +84,46 @@ describe("RunConfigForm", () => {
     await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
     expect(createRun.mock.calls[0][0].output_format).toBe("csv");
   });
+
+  it("asks for a destination only for the publishing formats", () => {
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+    expect(screen.queryByLabelText(/database url/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "SQL" }));
+    expect(screen.getByLabelText(/database url/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "HF" }));
+    expect(screen.queryByLabelText(/database url/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/hugging face repo/i)).toBeInTheDocument();
+  });
+
+  it("sends the destination when given and blocks submit when it is malformed", async () => {
+    createRun.mockResolvedValue({ id: "run-4", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: "SQL" }));
+
+    fireEvent.change(screen.getByLabelText(/database url/i), { target: { value: "not-a-url" } });
+    expect(screen.getByRole("button", { name: /start run/i })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText(/database url/i), {
+      target: { value: "sqlite:///dataset.db" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0]).toMatchObject({
+      output_format: "sql",
+      output_target: "sqlite:///dataset.db",
+    });
+  });
+
+  it("omits the destination when the field is left empty", async () => {
+    createRun.mockResolvedValue({ id: "run-5", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+    fireEvent.click(screen.getByRole("radio", { name: "SQL" }));
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0]).not.toHaveProperty("output_target");
+  });
 });

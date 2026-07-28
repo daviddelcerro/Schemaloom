@@ -23,7 +23,29 @@ const OUTPUT_FORMATS = [
   ["jsonl", "JSONL"],
   ["csv", "CSV"],
   ["json", "JSON"],
+  ["parquet", "PARQUET"],
+  ["hf", "HF"],
+  ["sql", "SQL"],
 ];
+
+// The formats that can publish somewhere other than the run's output directory. Each names
+// the single destination field it takes (the backend's `output_target`); every other format
+// renders no extra input. The destination stays optional — empty means "keep it local".
+const OUTPUT_TARGETS = {
+  hf: {
+    label: "Hugging Face repo",
+    placeholder: "owner/dataset",
+    hint: "Empty saves the dataset in the run's output directory instead of pushing. Hub credentials come from the server environment.",
+    validate: (value) => (/^[\w.-]+\/[\w.-]+$/.test(value) ? null : "Use owner/dataset."),
+  },
+  sql: {
+    label: "Database URL",
+    placeholder: "postgresql+psycopg://user@host/db",
+    hint: "Empty writes dataset.db (SQLite) in the run's output directory.",
+    validate: (value) =>
+      value.includes("://") ? null : "Use a SQLAlchemy URL, e.g. sqlite:///dataset.db.",
+  },
+};
 
 /**
  * @param {Object} props
@@ -48,6 +70,7 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
   const [model, setModel] = useState(DEFAULT_MODEL.ollama);
   const [modelEdited, setModelEdited] = useState(false);
   const [outputFormat, setOutputFormat] = useState("jsonl");
+  const [outputTarget, setOutputTarget] = useState("");
   const [seed, setSeed] = useState("");
   const [batchSize, setBatchSize] = useState(String(DEFAULT_BATCH_SIZE));
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -60,8 +83,18 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
     batchSize.trim() !== "" && !isPositiveInt(batchSize) ? "Batch size must be a positive whole number." : null;
   const modelError = model.trim() === "" ? "Model is required." : null;
 
+  // Only the publishing formats take a destination, and only a non-empty one is checked —
+  // empty is the documented "keep it local" case, not an error.
+  const targetSpec = OUTPUT_TARGETS[outputFormat] ?? null;
+  const targetError =
+    targetSpec && outputTarget.trim() !== "" ? targetSpec.validate(outputTarget.trim()) : null;
+
   const hasErrors =
-    Object.keys(rowErrors).length > 0 || seedError !== null || batchError !== null || modelError !== null;
+    Object.keys(rowErrors).length > 0 ||
+    seedError !== null ||
+    batchError !== null ||
+    modelError !== null ||
+    targetError !== null;
 
   function handleProviderChange(next, defaultModel) {
     setProvider(next);
@@ -88,6 +121,9 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
       model: model.trim(),
       output_format: outputFormat,
     };
+    if (targetSpec && outputTarget.trim() !== "") {
+      body.output_target = outputTarget.trim();
+    }
     if (seed.trim() !== "") {
       body.seed = Number(seed);
     }
@@ -177,8 +213,29 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
               onChange={setOutputFormat}
               radio
               mono
+              full
             />
           </div>
+
+          {targetSpec && (
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="output-target" className="text-caption text-ink-secondary">
+                {targetSpec.label} <span className="text-ink-tertiary">(optional)</span>
+              </label>
+              <input
+                id="output-target"
+                type="text"
+                spellCheck="false"
+                placeholder={targetSpec.placeholder}
+                value={outputTarget}
+                onChange={(e) => setOutputTarget(e.target.value)}
+                aria-invalid={Boolean(targetError)}
+                className={inputClass(Boolean(targetError), "w-full font-mono")}
+              />
+              <p className="text-caption text-ink-tertiary">{targetSpec.hint}</p>
+              {targetError && <FieldError message={targetError} />}
+            </div>
+          )}
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="seed" className="text-caption text-ink-secondary">

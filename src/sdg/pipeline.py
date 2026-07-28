@@ -54,12 +54,16 @@ _CORE_EXPORTERS: dict[str, type[Exporter]] = {
     "json": JsonArrayExporter,
 }
 # Formats that get the schema-derived ``types=`` column-type map in their constructor.
-_TYPED_FORMATS = ("parquet", "hf")
+_TYPED_FORMATS = ("parquet", "hf", "sql")
 _KNOWN_FORMATS = tuple(_CORE_EXPORTERS) + _TYPED_FORMATS
 
 
 def _load_typed_exporter(output_format: str) -> type[Exporter]:
     """Import a typed exporter class lazily, raising a clear error if its extra is missing."""
+    if output_format == "sql":
+        from .exporters.sql import SQLExporter  # sqlalchemy is a core dependency
+
+        return SQLExporter
     if output_format == "parquet":
         try:
             from .exporters.parquet import ParquetExporter
@@ -86,11 +90,14 @@ def _build_exporter_factory(
     *,
     seed: Union[int, None],
     provider_config: LLMGenerationConfig,
+    output_target: Union[str, None] = None,
 ) -> Callable[[], Exporter]:
     """Return a zero-arg factory that builds the exporter for ``output_format``.
 
     Core formats take only the output directory; typed formats also get the derived
     column-type map (``hf`` additionally gets card metadata), derived only when selected.
+    ``output_target`` names the destination of a publishing format (``hf`` Hub repo, ``sql``
+    database URL) and is ignored by the rest.
     """
     if output_format in _CORE_EXPORTERS:
         core_cls = _CORE_EXPORTERS[output_format]
@@ -100,13 +107,17 @@ def _build_exporter_factory(
     typed_cls = _load_typed_exporter(output_format)
     if output_format == "parquet":
         return lambda: typed_cls(out_dir, column_types)
+    if output_format == "sql":
+        return lambda: typed_cls(out_dir, column_types, url=output_target)
     card_metadata = {
         "schema": schema.name,
         "seed": seed if seed is not None else schema.seed,
         "provider": provider_config.provider,
         "model": provider_config.model,
     }
-    return lambda: typed_cls(out_dir, column_types, card_metadata=card_metadata)
+    return lambda: typed_cls(
+        out_dir, column_types, repo_id=output_target, card_metadata=card_metadata
+    )
 
 
 _logger = logging.getLogger(__name__)
@@ -324,6 +335,7 @@ def generate_dataset(
     provider: Union[LLMProvider, None] = None,
     batch_size: int = _DEFAULT_BATCH_SIZE,
     output_format: str = "jsonl",
+    output_target: Union[str, None] = None,
     validator: Union[FieldValidator, None] = None,
     deduplicator: Union[SemanticDeduplicator, None] = None,
     consistency_checker: Union[ConsistencyChecker, None] = None,
@@ -346,7 +358,10 @@ def generate_dataset(
             litellm-backed provider (tests inject a stub).
         batch_size: Rows per structural/semantic/curation/export batch. Must be positive.
         output_format: Export format: ``"jsonl"`` (default), ``"csv"``, ``"json"``,
-            ``"parquet"``, or ``"hf"``.
+            ``"parquet"``, ``"hf"``, or ``"sql"``.
+        output_target: Destination for a publishing format — a Hub repo (``owner/name``)
+            for ``"hf"``, a SQLAlchemy URL for ``"sql"``. ``None`` keeps both local (an
+            on-disk dataset, a SQLite file in ``output_dir``). Ignored by other formats.
         validator: Field validator. Defaults to :class:`FieldValidator`.
         deduplicator: Semantic deduplicator over ``embedding_model`` by default.
         consistency_checker: Defaults to :class:`RuleConsistencyChecker`.
@@ -379,7 +394,12 @@ def generate_dataset(
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
     make_exporter = _build_exporter_factory(
-        output_format, out_dir, schema, seed=seed, provider_config=provider_config
+        output_format,
+        out_dir,
+        schema,
+        seed=seed,
+        provider_config=provider_config,
+        output_target=output_target,
     )
 
     validator = validator if validator is not None else FieldValidator()
