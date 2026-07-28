@@ -468,6 +468,53 @@ def test_unknown_derivation_fails_at_construction():
         _gen(schema)
 
 
+def test_schema_locale_applies_to_every_faker_field():
+    """Declaring the locale once is what keeps a dataset from coming out half-translated."""
+    schema = _person_schema()
+    schema["entities"]["person"]["fields"]["full_name"] = {
+        "generation_type": "faker",
+        "provider": "name",
+    }
+    localised = {**schema, "locale": "es_ES"}
+
+    default_names = [r["full_name"] for r in _gen(schema).generate_all()["person"]]
+    spanish_names = [r["full_name"] for r in _gen(localised).generate_all()["person"]]
+
+    assert default_names != spanish_names
+    # Same schema, same seed: the locale is the only thing that moved, and it is stable.
+    assert spanish_names == [r["full_name"] for r in _gen(localised).generate_all()["person"]]
+
+
+def test_field_locale_overrides_the_schema_locale():
+    schema = _person_schema()
+    schema["locale"] = "es_ES"
+    schema["entities"]["person"]["fields"]["full_name"] = {
+        "generation_type": "faker",
+        "provider": "name",
+        "locale": "fr_FR",
+    }
+    french = [r["full_name"] for r in _gen(schema).generate_all()["person"]]
+
+    schema_wide = dict(schema)
+    schema_wide["entities"] = {
+        "person": {
+            **schema["entities"]["person"],
+            "fields": {
+                **schema["entities"]["person"]["fields"],
+                "full_name": {"generation_type": "faker", "provider": "name"},
+            },
+        }
+    }
+    assert french != [r["full_name"] for r in _gen(schema_wide).generate_all()["person"]]
+
+
+def test_unknown_schema_locale_fails_at_construction():
+    schema = _person_schema()
+    schema["locale"] = "not_a_locale"
+    with pytest.raises(UnknownProviderError, match="not_a_locale"):
+        _gen(schema)
+
+
 def test_locale_aware_faker_is_deterministic():
     schema = _person_schema()
     schema["entities"]["person"]["fields"]["full_name"] = {

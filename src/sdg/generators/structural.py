@@ -247,6 +247,11 @@ class StructuralGenerator:
 
     # -- construction-time validation ------------------------------------
 
+    def _faker_for(self, field: FakerField) -> Faker:
+        """Build a Faker for a field, falling back to the schema-wide locale."""
+        locale = field.locale or self.schema.locale
+        return Faker(locale) if locale else Faker()
+
     def _validate_providers(self) -> None:
         """Fail fast if any ``faker`` field names an unknown provider or locale."""
         for ename, entity in self.schema.entities.items():
@@ -254,11 +259,11 @@ class StructuralGenerator:
                 if not isinstance(field, FakerField):
                     continue
                 try:
-                    fake = Faker(field.locale) if field.locale else Faker()
+                    fake = self._faker_for(field)
                 except (AttributeError, ValueError, ModuleNotFoundError) as exc:
                     raise UnknownProviderError(
                         f"Entity {ename!r}, field {fname!r}: unknown Faker locale "
-                        f"{field.locale!r} ({exc})"
+                        f"{(field.locale or self.schema.locale)!r} ({exc})"
                     ) from exc
                 if not callable(getattr(fake, field.provider, None)):
                     raise UnknownProviderError(
@@ -411,7 +416,7 @@ class StructuralGenerator:
         seq = _child_seed_sequence(self.seed, ename, fname)
 
         if isinstance(field, FakerField):
-            fake = Faker(field.locale) if field.locale else Faker()
+            fake = self._faker_for(field)
             fake.seed_instance(_seed_int(seq))
             provider = field.provider
 

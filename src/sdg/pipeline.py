@@ -27,6 +27,11 @@ from ._events import noop_emitter as _noop_emitter
 from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
 from .curation.dedup import EmbeddingModel, SemanticDeduplicator
 from .curation.diversity import DiversityAnalyzer, DiversityMetrics
+from .curation.plausibility import (
+    LLMPlausibilityChecker,
+    PlausibilityChecker,
+    PlausibilityFinding,
+)
 from .curation.validation import FieldValidator
 from .exporters.base import Exporter
 from .exporters.csv import CsvExporter
@@ -185,6 +190,11 @@ class GenerationSummary:
             ``discards``, which are quality rejections).
         discards: One entry per row curation discarded after exhausting retries.
         diversity: Per accepted ``(entity, field)`` batch diversity metrics; informational.
+        plausibility: Rows flagged as impossible combinations by the plausibility gate;
+            informational and empty unless the gate was enabled — no row is ever discarded
+            for it.
+        skipped_by_condition: Rows where a ``when`` condition left an ``llm`` field unset,
+            as ``{entity: {field: count}}``. Each one is an LLM call not made.
         consistency_first_attempt_evaluated: ``llm`` field values that reached the
             consistency gate on their first attempt (the failure-rate denominator).
         consistency_first_attempt_failures: How many of those failed consistency.
@@ -196,6 +206,8 @@ class GenerationSummary:
     failures: list[GenerationFailure] = field(default_factory=list)
     discards: list[DiscardRecord] = field(default_factory=list)
     diversity: list[DiversityMetrics] = field(default_factory=list)
+    plausibility: list[PlausibilityFinding] = field(default_factory=list)
+    skipped_by_condition: dict[str, dict[str, int]] = field(default_factory=dict)
     consistency_first_attempt_evaluated: int = 0
     consistency_first_attempt_failures: int = 0
 
@@ -274,6 +286,19 @@ class GenerationSummary:
                 f"{self.consistency_first_attempt_failures}/"
                 f"{self.consistency_first_attempt_evaluated} fields failed ({rate:.1%})"
             )
+        for entity_name, fields in self.skipped_by_condition.items():
+            delivered = self.rows_per_entity.get(entity_name, 0)
+            for field_name, skipped in fields.items():
+                lines.append(
+                    f"  {entity_name}.{field_name}: {delivered - skipped}/{delivered} "
+                    f"generated, {skipped} did not apply (when condition)"
+                )
+        if self.plausibility:
+            rows_flagged = len({(f.entity, r) for f in self.plausibility for r in f.rows})
+            lines.append(f"  plausibility: {rows_flagged} row(s) flagged, not discarded:")
+            for finding in self.plausibility:
+                positions = ", ".join(f"#{r}" for r in finding.rows)
+                lines.append(f"      {finding.entity} [{positions}]: {finding.reason}")
         flagged = [m for m in self.diversity if m.low_diversity]
         if self.diversity:
             lines.append("  diversity (mean pairwise cosine similarity):")
@@ -341,6 +366,8 @@ def generate_dataset(
     consistency_checker: Union[ConsistencyChecker, None] = None,
     diversity_analyzer: Union[DiversityAnalyzer, None] = None,
     embedding_model: Union[EmbeddingModel, None] = None,
+    check_plausibility: bool = False,
+    plausibility_checker: Union[PlausibilityChecker, None] = None,
     progress: ProgressEmitter = _noop_emitter,
     cancel_check: CancelCheck = _never_cancel,
 ) -> GenerationSummary:
@@ -368,6 +395,12 @@ def generate_dataset(
         diversity_analyzer: Diversity analyzer over ``embedding_model`` by default.
         embedding_model: Shared model for the default dedup/diversity components; ``None``
             lets each build the default. Ignored for a component passed in explicitly.
+        check_plausibility: Audit each structural batch for impossible field combinations
+            (one extra LLM call per batch). Findings are reported in the summary; no row is
+            ever discarded for them.
+        plausibility_checker: The checker to audit with; defaults to an LLM one built from
+            ``provider_config``. Passing one enables the gate regardless of
+            ``check_plausibility`` (tests inject a stub).
         progress: Optional emitter called per curated row and exported batch, additive to
             logging. Defaults to a no-op; the run-lifecycle layer supplies a real one.
         cancel_check: Predicate polled before each batch; ``True`` stops gracefully, keeping
@@ -416,6 +449,10 @@ def generate_dataset(
         if diversity_analyzer is not None
         else DiversityAnalyzer(model=embedding_model)
     )
+    if plausibility_checker is None and check_plausibility:
+        plausibility_checker = LLMPlausibilityChecker(
+            provider_config, provider, schema_name=schema.name
+        )
     max_retries = provider_config.max_retries
 
     rows_requested = {name: entity.count for name, entity in schema.entities.items()}
@@ -426,6 +463,7 @@ def generate_dataset(
     failures: list[GenerationFailure] = []
     discards: list[DiscardRecord] = []
     diversity: list[DiversityMetrics] = []
+    plausibility: list[PlausibilityFinding] = []
     stats = _CurationStats()
 
     async def _run() -> None:
@@ -460,6 +498,24 @@ def generate_dataset(
                     _measure_diversity(diversity_analyzer, schema, entity_name, accepted)
                 )
 
+                # Audited after curation, on the rows actually shipping: auditing the bare
+                # structural batch first would save nothing (the gate discards nothing, so
+                # the text gets paid for either way) and would miss every contradiction
+                # between a generated field and its own row — an issue marked `open`
+                # carrying a resolution note, say.
+                if plausibility_checker is not None:
+                    batch_findings = await plausibility_checker.check(
+                        entity_name, accepted, start_index=start_index
+                    )
+                    for finding in batch_findings:
+                        _logger.info(
+                            "implausible rows: entity=%r rows=%s reason=%s",
+                            finding.entity,
+                            list(finding.rows),
+                            finding.reason,
+                        )
+                    plausibility.extend(batch_findings)
+
                 exporter.write(entity_name, accepted)
                 generated[entity_name].extend(accepted)
                 rows_per_entity[entity_name] += len(accepted)
@@ -485,9 +541,19 @@ def generate_dataset(
         failures=failures,
         discards=discards,
         diversity=diversity,
+        plausibility=plausibility,
+        skipped_by_condition=_skipped_by_entity(semantic_gen.skipped),
         consistency_first_attempt_evaluated=stats.consistency_first_attempt_evaluated,
         consistency_first_attempt_failures=stats.consistency_first_attempt_failures,
     )
+
+
+def _skipped_by_entity(skipped: dict[tuple[str, str], int]) -> dict[str, dict[str, int]]:
+    """Regroup the generator's ``(entity, field) -> count`` tally by entity, for the summary."""
+    grouped: dict[str, dict[str, int]] = {}
+    for (entity_name, field_name), count in skipped.items():
+        grouped.setdefault(entity_name, {})[field_name] = count
+    return grouped
 
 
 def _apply_row_overrides(schema: Schema, row_overrides: Union[dict[str, int], None]) -> None:
@@ -640,6 +706,10 @@ async def _curate_row(
     embeddings: dict[str, Any] = {}
     for field_name in llm_fields:
         field_def = entity.fields[field_name]
+        if field_def.when is not None and not field_def.when.holds_for(row):
+            # Not generated because it does not apply — that is not a failed value, so no
+            # gate may judge it and no retry may try to fill it.
+            continue
         outcome = await _curate_field(
             semantic_gen=semantic_gen,
             entity_name=entity_name,

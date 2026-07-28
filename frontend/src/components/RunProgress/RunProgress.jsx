@@ -416,6 +416,11 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
   const discardEntries = Object.entries(discards).filter(([, n]) => n > 0);
   const diversity = summary.diversity ?? [];
   const lowDiversity = diversity.filter((d) => d.low_diversity);
+  const plausibility = summary.plausibility ?? [];
+  // One finding can cover several rows, and a row can appear in several findings.
+  const flaggedRowCount = new Set(
+    plausibility.flatMap((f) => (f.rows ?? []).map((r) => `${f.entity}#${r}`)),
+  ).size;
   const firstAttemptRate = summary.consistency_first_attempt_failure_rate;
 
   return (
@@ -473,6 +478,36 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
           </ul>
         )}
       </div>
+
+      {plausibility.length > 0 && (
+        <div>
+          <h4 className="mb-1.5 text-caption font-semibold uppercase tracking-wide text-ink-tertiary">
+            Implausible rows ({flaggedRowCount} flagged, none discarded)
+          </h4>
+          <ul className="flex flex-col gap-1.5">
+            {plausibility.map((finding, i) => (
+              <li
+                key={`${finding.entity}-${i}`}
+                className="border-l-[3px] border-warning pl-2 text-body text-ink-secondary"
+              >
+                <span className="font-mono text-code text-ink-primary">
+                  {finding.entity} [{finding.rows.map((r) => `#${r}`).join(", ")}]
+                </span>
+                {finding.columns?.length > 0 && (
+                  <span className="ml-1.5 font-mono text-caption text-ink-tertiary">
+                    {finding.columns.join(", ")}
+                  </span>
+                )}
+                <span className="mt-0.5 block">{finding.reason}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 text-caption text-ink-tertiary">
+            Field combinations the model judged impossible. Fix them in the schema — the rows
+            were exported as generated.
+          </p>
+        </div>
+      )}
 
       {diversity.length > 0 && (
         <div>

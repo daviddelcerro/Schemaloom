@@ -8,6 +8,7 @@ relates into it, with ``post_id`` in the prompt so distinct posts produce distin
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -371,3 +372,188 @@ def test_permanent_consistency_failure_discards_after_exactly_max_retries(
     assert summary.consistency_first_attempt_evaluated == 1
     assert summary.consistency_first_attempt_failures == 1
     assert summary.consistency_first_attempt_failure_rate == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Plausibility gate (report-only, batch-level)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingPlausibilityChecker:
+    """Flags the first row of every batch and records what it was shown."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, int, tuple[str, ...]]] = []
+        self.bodies: list[Any] = []
+
+    async def check(self, entity, rows, *, start_index: int = 0):
+        from sdg.curation.plausibility import PlausibilityFinding
+
+        self.seen.append((entity, start_index, tuple(rows[0]) if rows else ()))
+        if entity == "post":
+            self.bodies.extend(row["body"] for row in rows)
+        return [PlausibilityFinding(entity, (start_index,), ("post_id",), "flagged by stub")]
+
+
+def test_plausibility_findings_are_reported_without_discarding_rows(tmp_path: Path) -> None:
+    schema_path = _write_schema(tmp_path)
+    out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
+    checker = _RecordingPlausibilityChecker()
+
+    summary = generate_dataset(
+        schema_path,
+        out_dir,
+        seed=_SEED,
+        provider_config=_config(),
+        provider=EchoProvider(),
+        batch_size=3,
+        plausibility_checker=checker,
+        **_curation_kwargs(model),
+    )
+
+    # Every row still ships: the gate reports, it never rejects.
+    assert summary.rows_per_entity == {"user": 5, "post": 8}
+    assert summary.discard_count == 0
+    assert len(_read_jsonl(out_dir / "post.jsonl")) == 8
+
+    # One audit per batch (5 user rows + 8 post rows at batch_size 3 = 2 + 3 batches).
+    assert len(checker.seen) == 5
+    assert [entity for entity, _, _ in checker.seen] == ["user", "user", "post", "post", "post"]
+    # Positions are run-wide, so a finding points at the right row of the whole entity.
+    assert [start for entity, start, _ in checker.seen if entity == "post"] == [0, 3, 6]
+    assert {finding.rows[0] for finding in summary.plausibility if finding.entity == "post"} == {
+        0,
+        3,
+        6,
+    }
+
+    # The gate audits shipping rows, so the generated text is there to be contradicted.
+    assert checker.bodies and all(body is not None for body in checker.bodies)
+    assert "flagged by stub" in summary.format_summary()
+
+
+def test_plausibility_gate_is_off_unless_asked_for(tmp_path: Path) -> None:
+    schema_path = _write_schema(tmp_path)
+    model = _HashEmbeddingModel()
+
+    summary = generate_dataset(
+        schema_path,
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(),
+        provider=EchoProvider(),
+        **_curation_kwargs(model),
+    )
+
+    assert summary.plausibility == []
+    # (the output dir path is the test name, so match on the section's own wording)
+    assert "row(s) flagged" not in summary.format_summary()
+
+
+# ---------------------------------------------------------------------------
+# `when`: a field that only applies to some rows
+# ---------------------------------------------------------------------------
+
+
+_CONDITIONAL_SCHEMA: dict[str, Any] = {
+    "name": "issues",
+    "seed": _SEED,
+    "entities": {
+        "issue": {
+            "count": 10,
+            "fields": {
+                "issue_id": {"generation_type": "faker", "provider": "uuid4"},
+                "status": {
+                    "generation_type": "rule",
+                    "rule": "categorical",
+                    "choices": ["open", "closed"],
+                    "weights": [0.5, 0.5],
+                },
+                "description": {
+                    "generation_type": "llm",
+                    "prompt": "Describe {issue_id}.",
+                    "context": ["issue_id"],
+                },
+                "resolution_note": {
+                    "generation_type": "llm",
+                    "prompt": "How {issue_id} was fixed.",
+                    "context": ["issue_id"],
+                    "when": {"field": "status", "in": ["closed"]},
+                },
+            },
+        }
+    },
+}
+
+
+def _write_conditional_schema(tmp_path: Path) -> Path:
+    path = tmp_path / "conditional.yaml"
+    path.write_text(yaml.safe_dump(_CONDITIONAL_SCHEMA, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_conditional_field_ships_null_without_discarding_or_curating_the_row(
+    tmp_path: Path,
+) -> None:
+    schema_path = _write_conditional_schema(tmp_path)
+    out_dir = tmp_path / "out"
+    model = _HashEmbeddingModel()
+
+    summary = generate_dataset(
+        schema_path,
+        out_dir,
+        seed=_SEED,
+        provider_config=_config(),
+        provider=EchoProvider(),
+        batch_size=4,
+        **_curation_kwargs(model),
+    )
+
+    rows = _read_jsonl(out_dir / "issue.jsonl")
+    open_rows = [row for row in rows if row["status"] == "open"]
+    closed_rows = [row for row in rows if row["status"] == "closed"]
+    assert open_rows and closed_rows  # both branches exercised
+
+    # Every row ships: an inapplicable field is not a curation failure.
+    assert summary.rows_per_entity == {"issue": 10}
+    assert summary.discard_count == 0
+    assert all(row["resolution_note"] is None for row in open_rows)
+    assert all(row["resolution_note"] is not None for row in closed_rows)
+    assert all(row["description"] is not None for row in rows)
+
+    # The run says how many did not apply, so a half-empty column reads as intent.
+    assert summary.skipped_by_condition == {"issue": {"resolution_note": len(open_rows)}}
+    assert "did not apply" in summary.format_summary()
+
+    # Diversity is measured over the values that exist, not over the holes.
+    note_metric = next(
+        m for m in summary.diversity if m.entity == "issue" and m.field == "resolution_note"
+    )
+    assert note_metric.count == len(closed_rows)
+
+
+def test_a_failing_provider_cannot_discard_a_row_whose_field_does_not_apply(
+    tmp_path: Path,
+) -> None:
+    """EmptyProvider fails validation for every generated value; skipped fields are immune."""
+    schema = copy.deepcopy(_CONDITIONAL_SCHEMA)
+    del schema["entities"]["issue"]["fields"]["description"]  # leave only the conditional field
+    path = tmp_path / "only-conditional.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+    model = _HashEmbeddingModel()
+
+    summary = generate_dataset(
+        path,
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(max_retries=0),
+        provider=EmptyProvider(),
+        **_curation_kwargs(model),
+    )
+
+    rows = _read_jsonl(tmp_path / "out" / "issue.jsonl")
+    # Only the rows the condition switched on could be discarded; the rest survive untouched.
+    assert {row["status"] for row in rows} == {"open"}
+    assert summary.discards_by_check("issue") == {"validation": summary.discard_count}
+    assert summary.discard_count == 10 - len(rows)

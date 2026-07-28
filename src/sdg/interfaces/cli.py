@@ -174,6 +174,14 @@ def generate(
         "--rows",
         help="Per-entity row-count override, e.g. --rows person=20 (repeatable).",
     ),
+    check_plausibility: bool = typer.Option(
+        False,
+        "--check-plausibility",
+        help=(
+            "Audit each batch for impossible field combinations (one extra LLM call per "
+            "batch). Reported in the summary; no row is discarded."
+        ),
+    ),
     quiet: bool = typer.Option(
         False, "--quiet", help="Suppress progress output (warnings and errors only)."
     ),
@@ -199,6 +207,7 @@ def generate(
             model=model,
             output_format=output_format.value,
             output_target=target,
+            check_plausibility=check_plausibility,
         )
         _configure_logging(quiet=quiet, verbose=verbose)
         summary = generate_dataset(schema_path, output_dir, **config.to_pipeline_kwargs())

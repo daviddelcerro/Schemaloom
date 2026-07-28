@@ -35,6 +35,8 @@ class RunConfig:
             ``save_to_disk`` dataset and a SQLite file in the output directory. Ignored by
             the file formats.
         batch_size: Rows per generation/curation/export batch.
+        check_plausibility: Audit each structural batch for impossible field combinations
+            (one extra LLM call per batch). Reports in the run summary; never discards.
     """
 
     seed: Optional[int] = None
@@ -44,6 +46,7 @@ class RunConfig:
     output_format: str = "jsonl"
     output_target: Optional[str] = None
     batch_size: int = DEFAULT_BATCH_SIZE
+    check_plausibility: bool = False
 
     def to_pipeline_kwargs(self) -> dict[str, Any]:
         """Return this config as keyword arguments for :func:`generate_dataset`.
@@ -61,4 +64,5 @@ class RunConfig:
             "batch_size": self.batch_size,
             "output_format": self.output_format,
             "output_target": self.output_target,
+            "check_plausibility": self.check_plausibility,
         }

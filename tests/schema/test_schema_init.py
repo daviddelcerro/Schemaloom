@@ -271,6 +271,27 @@ def test_prompt_states_relation_directionality_rule_once() -> None:
     assert prompt.count("may not form a cycle") == 1
 
 
+def test_prompt_asks_for_one_schema_wide_locale_not_per_field() -> None:
+    """The half-translated dataset (Spanish cities, US phones) is a per-field locale."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "locale: es_ES" in prompt
+    assert "ONCE at the top level" in prompt
+    assert "Spanish cities next to US phone numbers" in prompt
+
+
+def test_prompt_requires_the_context_to_carry_the_facts_the_prompt_narrates() -> None:
+    """A fact the text must state but the context omits is a fact the model invents."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "must carry EVERY fact its prompt asks the text to state" in prompt
+    assert "the date it happened on belongs" in prompt
+
+
 # ---------------------------------------------------------------------------
 # Failure modes that are not draft failures
 # ---------------------------------------------------------------------------

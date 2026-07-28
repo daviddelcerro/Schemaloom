@@ -42,3 +42,8 @@ def test_every_kwarg_is_a_real_pipeline_parameter() -> None:
     accepted = set(inspect.signature(generate_dataset).parameters)
 
     assert set(RunConfig().to_pipeline_kwargs()) <= accepted
+
+
+def test_plausibility_flag_reaches_the_pipeline() -> None:
+    assert RunConfig().to_pipeline_kwargs()["check_plausibility"] is False
+    assert RunConfig(check_plausibility=True).to_pipeline_kwargs()["check_plausibility"] is True

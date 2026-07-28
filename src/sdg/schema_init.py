@@ -280,8 +280,13 @@ schema, as a single YAML document, matching the user's description below.
 Hard requirements:
 - Output ONLY the YAML document. No prose before or after it, no explanation, no markdown \
 code fences.
-- Top-level keys: `name` (a snake_case identifier), `seed` (an integer, optional), and \
-`entities` (a mapping of entity name to entity).
+- Top-level keys: `name` (a snake_case identifier), `seed` (an integer, optional), \
+`locale` (a Faker locale, optional) and `entities` (a mapping of entity name to entity).
+- When the dataset belongs to a country or language other than English, declare `locale` \
+ONCE at the top level (e.g. `locale: es_ES` for a Spanish dataset) instead of repeating it \
+field by field. It applies to every `faker` field, so names, companies, addresses and phone \
+numbers all come out of the same country. Setting it on only some fields is the mistake to \
+avoid: it yields Spanish cities next to US phone numbers in the same row.
 - Each entity has `count` (a positive integer), optional `relations`, and `fields` \
 (a mapping of field name to field, at least one).
 - Each field declares `generation_type: faker`, `generation_type: llm`, or \
@@ -303,7 +308,27 @@ that field's `context` list: `{field}` for a field of the same row, and \
 `{relation.field}` for a field one relation hop away. A placeholder with no matching \
 context entry is an error.
 - Use `llm` fields only for free text (subjects, bodies, descriptions, reviews). Ids, \
-names, dates, numbers and categories are `faker` or `rule` fields — never `llm`.\
+names, dates, numbers and categories are `faker` or `rule` fields — never `llm`.
+- `consistency_anchor: true` means "this value must appear literally in the generated \
+text", so put it only on something the text is expected to NAME: the addressee of an \
+email, the product a review is about, the person a note is written about. Never anchor \
+the author's own name or handle — the writer of a ticket, post, comment or review does \
+not name themselves, and anchoring it forces text like "My name is X and...". A field \
+with no anchor is fine.
+- When an `llm` field only makes sense for SOME rows, say so with `when`, naming a \
+categorical field of the same entity and the values that switch it on: a resolution note \
+exists only on a closed issue, a cancellation reason only on a cancelled order, a delivery \
+note only on a delivered shipment. Write it as \
+`when: {field: status, in: [resolved, closed]}`. Rows that fail the condition leave the \
+field empty, which is what the real data looks like — without it the dataset contradicts \
+itself, claiming an open issue was resolved. Omit `when` when the field applies to every \
+row.
+- An `llm` field's `context` must carry EVERY fact its prompt asks the text to state. \
+Whatever the prompt tells the model to narrate but does not give it, the model invents — and \
+an invented value silently contradicts the row nobody compared it to. This bites hardest \
+with dates: if the text describes something that happened, the date it happened on belongs \
+in the `context`, or the report will confidently name a month five months away from the \
+row's own timestamp. The same goes for amounts, durations and statuses the text mentions.\
 """
 
 

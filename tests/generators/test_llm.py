@@ -440,3 +440,83 @@ def test_iter_batches_rejects_non_positive_batch_size() -> None:
 
     with pytest.raises(ValueError, match="batch_size must be positive"):
         asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# `when`: a field that only applies to some rows
+# ---------------------------------------------------------------------------
+
+
+def _conditional_schema(count: int = 8) -> dict:
+    """One entity whose note only applies to rows whose status is 'closed'."""
+    return {
+        "name": "issues",
+        "seed": 5,
+        "entities": {
+            "issue": {
+                "count": count,
+                "fields": {
+                    "issue_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "status": {
+                        "generation_type": "rule",
+                        "rule": "categorical",
+                        "choices": ["open", "closed"],
+                        "weights": [0.5, 0.5],
+                    },
+                    "description": {
+                        "generation_type": "llm",
+                        "prompt": "Describe {issue_id}.",
+                        "context": ["issue_id"],
+                    },
+                    "resolution_note": {
+                        "generation_type": "llm",
+                        "prompt": "How {issue_id} was fixed.",
+                        "context": ["issue_id"],
+                        "when": {"field": "status", "in": ["closed"]},
+                    },
+                },
+            }
+        },
+    }
+
+
+def test_conditional_field_is_filled_only_on_matching_rows() -> None:
+    schema = load_schema_from_dict(_conditional_schema())
+    structural = StructuralGenerator(schema).generate_all()
+    provider = EchoProvider()
+
+    result = asyncio.run(SemanticGenerator(schema, _config(), provider).generate_all(structural))
+
+    rows = result["issue"]
+    assert {row["status"] for row in rows} == {"open", "closed"}  # both cases present
+    for row in rows:
+        assert row["description"] is not None  # unconditional field: always filled
+        if row["status"] == "closed":
+            assert row["resolution_note"] is not None
+        else:
+            assert row["resolution_note"] is None
+
+
+def test_a_skipped_field_costs_no_provider_call_and_is_counted() -> None:
+    schema = load_schema_from_dict(_conditional_schema())
+    structural = StructuralGenerator(schema).generate_all()
+    provider = EchoProvider()
+    generator = SemanticGenerator(schema, _config(), provider)
+
+    result = asyncio.run(generator.generate_all(structural))
+
+    rows = result["issue"]
+    open_rows = sum(1 for row in rows if row["status"] == "open")
+    # One call per row for `description`, plus one only for the closed rows.
+    assert len(provider.calls) == len(rows) + (len(rows) - open_rows)
+    assert generator.skipped == {("issue", "resolution_note"): open_rows}
+
+
+def test_no_condition_means_no_skips() -> None:
+    schema = load_schema_from_dict(_ordered_llm_schema())
+    structural = StructuralGenerator(schema).generate_all()
+    generator = SemanticGenerator(schema, _config(), EchoProvider())
+
+    asyncio.run(generator.generate_all(structural))
+
+    assert generator.skipped == {}

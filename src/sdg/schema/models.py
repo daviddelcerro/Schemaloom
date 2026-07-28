@@ -15,6 +15,7 @@ dependency-cycle detection) happens at load time. The generators consume the
 validated models; they never re-validate the DSL.
 """
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
@@ -308,6 +309,48 @@ class DerivedRule(_RuleBase):
     )
 
 
+class FieldCondition(_Base):
+    """When an ``llm`` field applies to a row at all.
+
+    A resolution note belongs to a closed issue, a delivery date to a shipped order: the
+    field simply does not exist on the other rows. Without this, every ``llm`` field is
+    generated for every row and the dataset contradicts itself (an ``open`` issue carrying
+    a note saying it was resolved).
+
+    Kept deliberately narrow — one structural field of the same row, matched against a list
+    of values — because that covers the cases seen so far and needs no expression language.
+
+    Attributes:
+        field: A non-``llm`` field of the same entity whose value decides.
+        values: The values that switch the field on (alias ``in``); anything else leaves it
+            unset and costs no LLM call.
+    """
+
+    field: str = Field(
+        min_length=1,
+        description="A non-``llm`` field of the same entity whose value decides.",
+    )
+    values: list[Any] = Field(
+        alias="in",
+        min_length=1,
+        description=(
+            "The values that switch the field on; on any other value the field is left "
+            "unset and costs no LLM call."
+        ),
+    )
+
+    def holds_for(self, row: Mapping[str, Any]) -> bool:
+        """Return whether ``row`` satisfies this condition.
+
+        Args:
+            row: The row being generated, with its structural fields already filled.
+
+        Returns:
+            ``True`` when the deciding field's value is one of ``values``.
+        """
+        return row.get(self.field) in self.values
+
+
 class LLMField(_Base):
     """A free-text field produced by an LLM.
 
@@ -318,6 +361,8 @@ class LLMField(_Base):
         generation_type: Always ``"llm"``.
         prompt: A non-empty prompt template.
         context: A non-empty list of parsed context references.
+        when: Optional condition deciding which rows get this field at all; ``None``
+            generates it for every row.
         single_line: When true, curation rejects generated text that contains a
             literal newline. Defaults false; set it for fields that are single-line by
             nature (e.g. an email ``subject``), which a chat-tuned model may otherwise
@@ -337,6 +382,14 @@ class LLMField(_Base):
             "Defaults false; set it for fields that are single-line by nature (e.g. an "
             "email ``subject``), which a chat-tuned model may otherwise pad with embedded "
             "line breaks."
+        ),
+    )
+    when: Optional[FieldCondition] = Field(
+        default=None,
+        description=(
+            "Condition deciding which rows get this field at all (e.g. a resolution note "
+            "only on issues whose status is resolved or closed). Rows that fail it leave "
+            "the field unset and cost no LLM call. Defaults to every row."
         ),
     )
 
@@ -473,6 +526,7 @@ class Schema(_Base):
     Attributes:
         name: A human-readable name for the schema.
         seed: An optional global random seed for deterministic generation.
+        locale: An optional default Faker locale for every ``faker`` field.
         entities: Named entity definitions.
     """
 
@@ -480,6 +534,14 @@ class Schema(_Base):
     seed: Optional[int] = Field(
         default=None,
         description="An optional global random seed for deterministic generation.",
+    )
+    locale: Optional[str] = Field(
+        default=None,
+        description=(
+            'Default Faker locale for every ``faker`` field (e.g. ``"es_ES"``), unless the '
+            "field names its own. Declaring it once keeps a non-English dataset from coming "
+            "out half-translated: Spanish cities next to US phone numbers."
+        ),
     )
     entities: dict[str, EntityDef] = Field(
         min_length=1,
@@ -530,6 +592,8 @@ class Schema(_Base):
                 elif isinstance(field, LLMField):
                     for ref in field.context:
                         self._validate_context_ref(errors, ename, fname, ref, field_names, entity)
+                    if field.when is not None:
+                        self._validate_condition(errors, ename, fname, field.when, entity)
 
         try:
             self.entity_order()
@@ -550,6 +614,50 @@ class Schema(_Base):
         if errors:
             raise ValueError("\n".join(errors))
         return self
+
+    def _validate_condition(
+        self,
+        errors: list[str],
+        ename: str,
+        fname: str,
+        condition: FieldCondition,
+        entity: EntityDef,
+    ) -> None:
+        """Validate an ``llm`` field's ``when`` condition, appending any error.
+
+        The deciding field must exist on the same entity and be structural: an ``llm`` field
+        could itself be unset, which would make "applies to this row" depend on a value that
+        may not be there. A value that the deciding field can never take is also an error —
+        silently generating nothing is the worst possible outcome.
+        """
+        target_name = condition.field
+        if target_name == fname:
+            errors.append(
+                f"Entity {ename!r}, field {fname!r}: 'when' cannot depend on the field itself"
+            )
+            return
+        target = entity.fields.get(target_name)
+        if target is None:
+            errors.append(
+                f"Entity {ename!r}, field {fname!r}: 'when' references field "
+                f"{target_name!r} which does not exist in this entity"
+            )
+            return
+        if isinstance(target, LLMField):
+            errors.append(
+                f"Entity {ename!r}, field {fname!r}: 'when' references field "
+                f"{target_name!r}, which is generated by an llm; it must reference a "
+                "faker or rule field"
+            )
+            return
+        if isinstance(target, CategoricalRule):
+            unknown = [v for v in condition.values if v not in target.choices]
+            if unknown:
+                errors.append(
+                    f"Entity {ename!r}, field {fname!r}: 'when' expects "
+                    f"{target_name!r} to be one of {unknown}, which is not among its "
+                    f"choices {list(target.choices)}"
+                )
 
     def _validate_context_ref(
         self,

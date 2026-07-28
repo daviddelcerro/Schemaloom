@@ -73,6 +73,7 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
   const [outputTarget, setOutputTarget] = useState("");
   const [seed, setSeed] = useState("");
   const [batchSize, setBatchSize] = useState(String(DEFAULT_BATCH_SIZE));
+  const [checkPlausibility, setCheckPlausibility] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
@@ -129,6 +130,9 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
     }
     if (batchSize.trim() !== "") {
       body.batch_size = Number(batchSize);
+    }
+    if (checkPlausibility) {
+      body.check_plausibility = true;
     }
 
     try {
@@ -288,6 +292,24 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
                   Rows generated and curated per streamed batch. Default {DEFAULT_BATCH_SIZE}.
                 </p>
                 {batchError && <FieldError message={batchError} />}
+
+                <label htmlFor="check-plausibility" className="mt-4 flex items-start gap-2.5">
+                  <input
+                    id="check-plausibility"
+                    type="checkbox"
+                    checked={checkPlausibility}
+                    onChange={(e) => setCheckPlausibility(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+                  />
+                  <span>
+                    <span className="text-body text-ink-secondary">Check row plausibility</span>
+                    <span className="mt-0.5 block text-caption text-ink-tertiary">
+                      Audits each batch for impossible field combinations (a studio with four
+                      bedrooms). One extra model call per batch; flagged rows are reported in the
+                      run summary, never discarded.
+                    </span>
+                  </span>
+                </label>
               </div>
             )}
           </div>

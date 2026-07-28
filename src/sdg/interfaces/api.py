@@ -72,6 +72,8 @@ class CreateRunRequest(BaseModel):
         output_target: Destination for a publishing format — a Hub repo for ``hf``, a
             SQLAlchemy URL for ``sql``; ``None`` keeps the output local.
         batch_size: Rows per batch.
+        check_plausibility: Audit each batch for impossible field combinations; reported in
+            the summary, never a cause of rejection.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -85,6 +87,7 @@ class CreateRunRequest(BaseModel):
     output_format: OutputFormat = OutputFormat.JSONL
     output_target: Optional[str] = None
     batch_size: int = Field(default=50, gt=0)
+    check_plausibility: bool = False
 
 
 class ValidateSchemaRequest(BaseModel):
@@ -332,6 +335,7 @@ async def create_run(request: CreateRunRequest) -> dict[str, Any]:
         output_format=request.output_format.value,
         output_target=request.output_target,
         batch_size=request.batch_size,
+        check_plausibility=request.check_plausibility,
     )
     run = manager.start(schema_path, config)
     return run_to_dict(run)

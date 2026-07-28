@@ -298,3 +298,17 @@ def test_cancel_unknown_run_is_404(
     _install_manager(monkeypatch, tmp_path, _FakePipeline())
     with TestClient(api_module.app) as client:
         assert client.post("/runs/ghost/cancel").status_code == 404
+
+
+def test_create_run_carries_the_plausibility_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
+    with TestClient(api_module.app) as client:
+        default = client.post("/runs", json={"schema": _MINI_SCHEMA})
+        enabled = client.post(
+            "/runs", json={"schema": _MINI_SCHEMA, "check_plausibility": True}
+        )
+
+    assert default.json()["config"]["check_plausibility"] is False
+    assert enabled.json()["config"]["check_plausibility"] is True

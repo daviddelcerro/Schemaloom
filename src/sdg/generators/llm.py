@@ -228,8 +228,6 @@ class LiteLLMProvider:
             return self._acompletion
         import litellm  # imported lazily: keeps litellm an optional call-time dependency
 
-        # ponytail: temporary — surface the real provider error; remove once diagnosed
-        litellm._turn_on_debug()
         return litellm.acompletion
 
     async def generate(
@@ -275,10 +273,14 @@ class SemanticGenerator:
     earlier one. Rows in a batch are filled concurrently under a shared semaphore; batches
     are yielded in order so the pipeline can stream.
 
+    A field carrying a ``when`` condition is filled only on the rows that satisfy it; the
+    rest keep ``None`` and cost no call. How many were skipped is kept in :attr:`skipped`.
+
     Attributes:
         schema: The validated schema being generated.
         config: The LLM generation configuration.
         provider: The :class:`LLMProvider` all calls go through.
+        skipped: Rows a ``when`` condition excluded, keyed ``(entity, field)``.
     """
 
     def __init__(
@@ -297,6 +299,9 @@ class SemanticGenerator:
         self.schema = schema
         self.config = config
         self.provider = provider if provider is not None else LiteLLMProvider()
+        # Rows a `when` condition excluded, per (entity, field): the run reports them so a
+        # half-empty column reads as intent rather than as a silent failure.
+        self.skipped: dict[tuple[str, str], int] = {}
 
     # -- public generation API -------------------------------------------
 
@@ -497,6 +502,10 @@ class SemanticGenerator:
         for fname in llm_fields:
             field_def = entity.fields[fname]
             assert isinstance(field_def, LLMField)  # guaranteed by the caller's filter
+            if field_def.when is not None and not field_def.when.holds_for(row):
+                # The field does not apply to this row: leave it unset, spend nothing.
+                self.skipped[(ename, fname)] = self.skipped.get((ename, fname), 0) + 1
+                continue
             prompt = build_prompt(field_def, row, related)
             row[fname] = await self._generate_field(ename, row_index, fname, prompt, semaphore)
         if on_row_filled is not None:

@@ -354,6 +354,16 @@ def summary_to_dict(summary: Optional[GenerationSummary]) -> Optional[dict[str, 
         "failure_count": summary.failure_count,
         "discard_count": summary.discard_count,
         "discards_by_check": summary.discards_by_check(),
+        "skipped_by_condition": summary.skipped_by_condition,
+        "plausibility": [
+            {
+                "entity": finding.entity,
+                "rows": list(finding.rows),
+                "columns": list(finding.columns),
+                "reason": finding.reason,
+            }
+            for finding in summary.plausibility
+        ],
         "diversity": [
             {
                 "entity": metric.entity,
@@ -392,6 +402,7 @@ def run_to_dict(run: Run) -> dict[str, Any]:
             "output_format": run.config.output_format,
             "output_target": run.config.output_target,
             "batch_size": run.config.batch_size,
+            "check_plausibility": run.config.check_plausibility,
         },
         "created_at": run.created_at.isoformat(),
         "started_at": run.started_at.isoformat() if run.started_at else None,

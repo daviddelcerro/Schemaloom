@@ -126,4 +126,25 @@ describe("RunConfigForm", () => {
     await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
     expect(createRun.mock.calls[0][0]).not.toHaveProperty("output_target");
   });
+
+  it("sends the plausibility flag only when the advanced checkbox is ticked", async () => {
+    createRun.mockResolvedValue({ id: "run-6", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /advanced/i }));
+    fireEvent.click(screen.getByLabelText(/check row plausibility/i));
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0].check_plausibility).toBe(true);
+  });
+
+  it("omits the plausibility flag by default", async () => {
+    createRun.mockResolvedValue({ id: "run-7", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0]).not.toHaveProperty("check_plausibility");
+  });
 });
