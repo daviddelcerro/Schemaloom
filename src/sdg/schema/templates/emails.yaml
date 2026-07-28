@@ -51,6 +51,9 @@ entities:
         prompt: >-
           Write a concise email subject line for a message from {sender.full_name}
           to {recipient.full_name} in the context of the {sender.department} team.
+          Vary the errand across subjects — a status update, a question, a
+          scheduling request, a hand-off, a heads-up about a problem — so the
+          subjects do not all read as the same weekly report.
           Output ONLY the subject line itself: plain text, no markdown, no bold,
           no quotation marks, no "Subject:" prefix, no bracketed placeholders like
           [Project Name], single line.
@@ -63,7 +66,11 @@ entities:
         prompt: >-
           Write the body of an email with the subject "{subject}" from
           {sender.full_name} to {recipient.full_name}, sent on {sent_at}.
-          Keep it professional. Any relative dates or deadlines you mention (e.g.
+          Keep it professional, but vary the length, the structure and the
+          register across emails — some short and direct, some with a couple of
+          bullet points, some a single paragraph — so bodies do not converge on
+          the same corporate template.
+          Any relative dates or deadlines you mention (e.g.
           "next week", "by Friday", "last month") must be plausible relative to
           the sent date above. Invent concrete, specific, plausible details (names,
           dates, numbers, project names) — never use bracketed placeholders like

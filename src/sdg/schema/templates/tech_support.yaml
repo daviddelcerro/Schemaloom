@@ -57,6 +57,8 @@ entities:
           Write a short, single-line support ticket subject line for a
           {category} issue with {priority} priority. No greeting, no
           signature — just the subject line, as a customer would type it.
+          Name the concrete thing that broke; never use bracketed placeholders
+          like [Order Number], [Product] or [Date].
         context:
           - category
           - priority
@@ -66,11 +68,15 @@ entities:
         prompt: >
           Write a 2-3 sentence support ticket description as if written by
           the customer {customer.full_name}, describing a {category} issue.
-          First person, casual tone, no greeting or signature.
+          First person, casual tone, no greeting or signature. Do not state
+          your own name — you are the person writing. Vary the symptom, the
+          device or screen involved, and the level of frustration across
+          tickets.
         context:
-          - relation: customer
-            field: full_name
-            consistency_anchor: true
+          # No consistency_anchor: the customer is the *author* here, and people do not
+          # name themselves in their own ticket. Anchoring it forced "My name is X and..."
+          # into every description.
+          - customer.full_name
           - category
       created_at:
         generation_type: rule
