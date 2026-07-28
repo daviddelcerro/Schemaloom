@@ -62,3 +62,94 @@ def test_metrics_carry_entity_and_field() -> None:
 def test_median_is_reported() -> None:
     metrics = _analyzer().analyze("post", "body", ["h1", "h2", "h3"])
     assert 0.0 <= metrics.median_similarity <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Repeated phrases: what cosine similarity over whole texts cannot see
+# ---------------------------------------------------------------------------
+
+
+class ZeroEmbeddingModel:
+    """Orthogonal vectors for any input: cosine says "diverse", whatever the words."""
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        return np.eye(len(texts), dtype=np.float64)
+
+
+def _phrase_analyzer(**kwargs: object) -> DiversityAnalyzer:
+    return DiversityAnalyzer(model=ZeroEmbeddingModel(), **kwargs)
+
+
+# The measured defect: six of eight incident reports blamed the same cause while the
+# surrounding flight numbers, cities and delays kept the mean similarity at 0.61.
+_REPORTS = [
+    "Flight 708 from Pinedafort to Kathrynshire had a 171-minute delay "
+    "due to an unexpected hydraulic pressure warning found before boarding.",
+    "Flight 527 from South Aaronton to Frankmouth incurred 199 minutes "
+    "due to an unexpected hydraulic pressure warning during the safety inspection.",
+    "Flight 254 left West Brittanyfurt for Port Jeffrey 55 minutes late "
+    "due to an unexpected hydraulic pressure warning raised at the gate.",
+    "Flight 124 from Millerview to Francischester lost 99 minutes when a bird strike "
+    "forced a full airframe inspection before departure.",
+]
+
+
+def test_reused_clause_is_reported_although_cosine_calls_the_batch_diverse() -> None:
+    metrics = _phrase_analyzer().analyze("incident_reports", "description", _REPORTS)
+
+    assert not metrics.low_diversity  # orthogonal vectors: similarity sees nothing
+    assert metrics.repetitive
+    top = metrics.repeated_phrases[0]
+    assert "unexpected hydraulic pressure" in top.phrase
+    assert top.values == 3
+
+
+def test_a_phrase_the_rows_own_data_forces_is_not_repetition() -> None:
+    """Two issues of one project both naming that project is the schema, not filler."""
+    texts = [
+        "The integrated global extranet project fails to release its thread locks.",
+        "The integrated global extranet project drops payloads under high load.",
+    ]
+
+    without = _phrase_analyzer().analyze("issues", "description", texts)
+    with_context = _phrase_analyzer().analyze(
+        "issues", "description", texts, structural_values=["Integrated global extranet"]
+    )
+
+    assert without.repetitive
+    assert not with_context.repetitive
+
+
+def test_overlapping_windows_of_one_clause_report_once() -> None:
+    metrics = _phrase_analyzer().analyze("incident_reports", "description", _REPORTS)
+
+    # "due to an unexpected hydraulic" and "to an unexpected hydraulic pressure" are the
+    # same problem seen through a sliding window.
+    phrases = [phrase.phrase for phrase in metrics.repeated_phrases]
+    assert len(phrases) == len(set(phrases))
+    assert sum("hydraulic" in phrase for phrase in phrases) == 1
+
+
+def test_a_phrase_below_the_batch_ratio_is_not_reported() -> None:
+    shared = "the quick brown fox jumps"
+    texts = [f"{shared} number {n}." for n in range(2)] + [f"unrelated text {n}." for n in range(8)]
+
+    metrics = _phrase_analyzer(repetition_ratio=0.5).analyze("e", "f", texts)
+
+    assert metrics.repetition_minimum == 5
+    assert not metrics.repetitive
+
+
+def test_a_clause_repeated_inside_one_value_is_not_batch_repetition() -> None:
+    texts = ["the same clause twice, the same clause twice.", "something entirely different."]
+
+    assert not _phrase_analyzer().analyze("e", "f", texts).repetitive
+
+
+def test_invalid_phrase_settings_are_rejected() -> None:
+    for kwargs in ({"phrase_length": 1}, {"repetition_ratio": 1.5}):
+        try:
+            _phrase_analyzer(**kwargs)
+        except ValueError:
+            continue
+        raise AssertionError(f"{kwargs} should have been rejected")

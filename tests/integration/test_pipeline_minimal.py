@@ -557,3 +557,63 @@ def test_a_failing_provider_cannot_discard_a_row_whose_field_does_not_apply(
     assert {row["status"] for row in rows} == {"open"}
     assert summary.discards_by_check("issue") == {"validation": summary.discard_count}
     assert summary.discard_count == 10 - len(rows)
+
+
+class BoilerplateProvider:
+    """Every post opens with the same clause, then names its own author.
+
+    The shape the metric exists for: texts that are individually distinct (each names a
+    different person) but share a clause the schema never asked for.
+    """
+
+    _CLAUSE = "We regret to inform our valued readers that"
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        author = prompt.rsplit(" by ", 1)[-1].rstrip(".")
+        return f"{self._CLAUSE} {author} could not attend the scheduled session."
+
+
+def test_a_clause_reused_across_rows_reaches_the_summary(tmp_path: Path) -> None:
+    schema_path = _write_schema(tmp_path)
+    model = _HashEmbeddingModel()
+
+    summary = generate_dataset(
+        schema_path,
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(),
+        provider=BoilerplateProvider(),
+        **_curation_kwargs(model),
+    )
+
+    metric = next(m for m in summary.diversity if m.entity == "post" and m.field == "body")
+    # Each body is a distinct string, so the one-hot model reports no similarity at all.
+    assert not metric.low_diversity
+    assert metric.repetitive
+    # The whole boilerplate sentence appears in the same rows, so it collapses to one
+    # finding rather than one per sliding window.
+    assert len(metric.repeated_phrases) == 1
+    reported = metric.repeated_phrases[0]
+    # Whichever window is reported, it is part of the template and not of the author name.
+    boilerplate = "we regret to inform our valued readers that could not attend the scheduled session"
+    assert reported.phrase in boilerplate
+    assert reported.values == metric.count
+    assert "repeated in" in summary.format_summary()
+
+
+def test_author_names_the_rows_supply_are_not_counted_as_repetition(tmp_path: Path) -> None:
+    """The author's name is in every body by design — the anchor demands it."""
+    schema_path = _write_schema(tmp_path)
+    model = _HashEmbeddingModel()
+
+    summary = generate_dataset(
+        schema_path,
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(),
+        provider=EchoProvider(),
+        **_curation_kwargs(model),
+    )
+
+    metric = next(m for m in summary.diversity if m.entity == "post" and m.field == "body")
+    assert not metric.repetitive

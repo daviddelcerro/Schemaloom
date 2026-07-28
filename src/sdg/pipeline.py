@@ -20,7 +20,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 from ._events import ProgressEmitter, ProgressEvent
 from ._events import noop_emitter as _noop_emitter
@@ -308,8 +308,17 @@ class GenerationSummary:
                     f"      {metric.entity}.{metric.field}: mean={metric.mean_similarity:.3f} "
                     f"median={metric.median_similarity:.3f} (n={metric.count}){flag}"
                 )
+                for phrase in metric.repeated_phrases:
+                    lines.append(
+                        f'        repeated in {phrase.values}/{metric.count}: "{phrase.phrase}"'
+                    )
         if flagged:
             lines.append(f"  {len(flagged)} low-diversity batch(es) flagged for review")
+        repetitive = [m for m in self.diversity if m.repetitive]
+        if repetitive:
+            lines.append(
+                f"  {len(repetitive)} batch(es) reuse a phrase cosine similarity does not catch"
+            )
         return "\n".join(lines)
 
     def __str__(self) -> str:
@@ -468,6 +477,9 @@ def generate_dataset(
 
     async def _run() -> None:
         generated: GeneratedData = {name: [] for name in schema.entities}
+        # Relation targets are complete before their children generate, so each entity's
+        # parent vocabulary is computed once and reused across its batches.
+        parent_values: dict[str, list[object]] = {}
         with make_exporter() as exporter:
             for entity_name, batch in structural_gen.iter_batches(batch_size):
                 # Graceful cancellation at the batch boundary: never abandon a batch mid-write.
@@ -494,8 +506,16 @@ def generate_dataset(
                     progress=progress,
                 )
                 discards.extend(batch_discards)
+                if entity_name not in parent_values:
+                    parent_values[entity_name] = _parent_values(schema, entity_name, generated)
                 diversity.extend(
-                    _measure_diversity(diversity_analyzer, schema, entity_name, accepted)
+                    _measure_diversity(
+                        diversity_analyzer,
+                        schema,
+                        entity_name,
+                        accepted,
+                        parent_values[entity_name],
+                    )
                 )
 
                 # Audited after curation, on the rows actually shipping: auditing the bare
@@ -858,15 +878,48 @@ def _measure_diversity(
     schema: Schema,
     entity_name: str,
     accepted: list[dict],
+    parent_values: Sequence[object] = (),
 ) -> list[DiversityMetrics]:
     """Measure per-field diversity over the accepted rows of a batch."""
+    llm_fields = set(_llm_field_order(schema, entity_name))
+    # What the rows already say. A phrase built from these words is the schema being
+    # honoured (two issues of one project naming that project), not the model repeating
+    # itself, so the repetition metric ignores it.
+    structural_values = [
+        value
+        for row in accepted
+        for name, value in row.items()
+        if name not in llm_fields and value is not None
+    ]
+    structural_values.extend(parent_values)
+
     metrics: list[DiversityMetrics] = []
     for field_name in _llm_field_order(schema, entity_name):
         values = [row[field_name] for row in accepted if isinstance(row.get(field_name), str)]
         if not values:
             continue
-        metrics.append(analyzer.analyze(entity_name, field_name, values))
+        metrics.append(
+            analyzer.analyze(
+                entity_name, field_name, values, structural_values=structural_values
+            )
+        )
     return metrics
+
+
+def _parent_values(schema: Schema, entity_name: str, generated: GeneratedData) -> list[object]:
+    """Every value of every entity ``entity_name`` relates to, for phrase exclusion.
+
+    Deliberately not resolved per row: a superset only makes the repetition metric more
+    conservative, and relation targets are complete before their children generate, so this
+    is computed once per entity instead of once per row.
+    """
+    return [
+        value
+        for relation in schema.entities[entity_name].relations.values()
+        for row in generated.get(relation.entity, ())
+        for value in row.values()
+        if value is not None
+    ]
 
 
 def _relation_targets(schema: Schema, entity_name: str) -> set[str]:

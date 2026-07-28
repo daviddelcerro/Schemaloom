@@ -372,6 +372,10 @@ def summary_to_dict(summary: Optional[GenerationSummary]) -> Optional[dict[str, 
                 "median_similarity": metric.median_similarity,
                 "count": metric.count,
                 "low_diversity": metric.low_diversity,
+                "repeated_phrases": [
+                    {"phrase": phrase.phrase, "values": phrase.values}
+                    for phrase in metric.repeated_phrases
+                ],
             }
             for metric in summary.diversity
         ],

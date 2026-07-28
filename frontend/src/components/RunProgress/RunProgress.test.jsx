@@ -220,4 +220,88 @@ describe("RunProgress", () => {
     expect(screen.getByRole("button", { name: /cancelling/i })).toBeDisabled();
     await waitFor(() => expect(cancelRun).toHaveBeenCalledWith("run-1"));
   });
+
+  it("lists implausible rows from the completed summary", async () => {
+    getRun.mockResolvedValue(RUNNING_RUN);
+    const stream = wireStream();
+    render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
+    await waitFor(() => expect(stream.hasHandler()).toBe(true));
+
+    stream.emit({
+      event_type: "run_completed",
+      payload: {
+        run_id: "run-1",
+        status: "completed",
+        summary: {
+          output_dir: "/out",
+          rows_requested: { person: 2 },
+          rows_delivered: { person: 2 },
+          total_rows: 2,
+          total_requested: 2,
+          failure_count: 0,
+          discard_count: 0,
+          discards_by_check: {},
+          diversity: [],
+          plausibility: [
+            {
+              entity: "issues",
+              rows: [4, 7],
+              columns: ["status", "resolution_note"],
+              reason: "an open issue cannot have a resolution note",
+            },
+          ],
+        },
+        error: null,
+      },
+    });
+
+    expect(screen.getByText(/2 flagged, none discarded/i)).toBeInTheDocument();
+    expect(screen.getByText("issues [#4, #7]")).toBeInTheDocument();
+    expect(
+      screen.getByText(/an open issue cannot have a resolution note/i),
+    ).toBeInTheDocument();
+  });
+
+  it("shows phrases reused across rows even when similarity looks fine", async () => {
+    getRun.mockResolvedValue(RUNNING_RUN);
+    const stream = wireStream();
+    render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
+    await waitFor(() => expect(stream.hasHandler()).toBe(true));
+
+    stream.emit({
+      event_type: "run_completed",
+      payload: {
+        run_id: "run-1",
+        status: "completed",
+        summary: {
+          output_dir: "/out",
+          rows_requested: { person: 8 },
+          rows_delivered: { person: 8 },
+          total_rows: 8,
+          total_requested: 8,
+          failure_count: 0,
+          discard_count: 0,
+          discards_by_check: {},
+          diversity: [
+            {
+              entity: "incident_reports",
+              field: "description",
+              mean_similarity: 0.61,
+              median_similarity: 0.6,
+              count: 8,
+              low_diversity: false,
+              repeated_phrases: [{ phrase: "an unexpected hydraulic pressure warning", values: 6 }],
+            },
+          ],
+        },
+        error: null,
+      },
+    });
+
+    // The batch is not "low diversity", which is exactly why the phrase must be shown.
+    expect(screen.queryByText(/flagged low\s+diversity/i)).not.toBeInTheDocument();
+    expect(screen.getByText("6/8")).toBeInTheDocument();
+    expect(screen.getByText(/an unexpected hydraulic pressure warning/)).toBeInTheDocument();
+    expect(screen.getByText(/1 field reuse a phrase across rows/i)).toBeInTheDocument();
+  });
 });

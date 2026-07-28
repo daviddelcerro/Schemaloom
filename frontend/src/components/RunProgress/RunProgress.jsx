@@ -416,6 +416,7 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
   const discardEntries = Object.entries(discards).filter(([, n]) => n > 0);
   const diversity = summary.diversity ?? [];
   const lowDiversity = diversity.filter((d) => d.low_diversity);
+  const repeatedPhraseFields = diversity.filter((d) => d.repeated_phrases?.length > 0);
   const plausibility = summary.plausibility ?? [];
   // One finding can cover several rows, and a row can appear in several findings.
   const flaggedRowCount = new Set(
@@ -516,22 +517,42 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
           </h4>
           <ul className="flex flex-col gap-1">
             {diversity.map((d, i) => (
-              <li
-                key={`${d.entity}.${d.field}-${i}`}
-                className="flex items-center justify-between gap-3 text-body"
-              >
-                <span className="truncate font-mono text-code text-ink-primary">
-                  {d.entity}.{d.field}
-                </span>
-                <span className="flex items-center gap-2 font-mono tabular-nums text-ink-secondary">
-                  {formatSimilarity(d.mean_similarity)}
-                  {d.low_diversity && (
-                    <span className="text-caption text-warning">low diversity</span>
-                  )}
-                </span>
+              <li key={`${d.entity}.${d.field}-${i}`} className="text-body">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="truncate font-mono text-code text-ink-primary">
+                    {d.entity}.{d.field}
+                  </span>
+                  <span className="flex items-center gap-2 font-mono tabular-nums text-ink-secondary">
+                    {formatSimilarity(d.mean_similarity)}
+                    {d.low_diversity && (
+                      <span className="text-caption text-warning">low diversity</span>
+                    )}
+                  </span>
+                </div>
+                {d.repeated_phrases?.length > 0 && (
+                  <ul className="mt-1 flex flex-col gap-0.5 border-l-2 border-warning pl-2">
+                    {d.repeated_phrases.map((p) => (
+                      <li key={p.phrase} className="text-caption text-ink-secondary">
+                        <span className="font-mono tabular-nums text-warning">
+                          {p.values}/{d.count}
+                        </span>{" "}
+                        <span className="font-mono text-code text-ink-primary">
+                          “{p.phrase}”
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ul>
+          {repeatedPhraseFields.length > 0 && (
+            <p className="mt-1.5 text-caption text-warning">
+              {repeatedPhraseFields.length} field
+              {repeatedPhraseFields.length === 1 ? "" : "s"} reuse a phrase across rows —
+              similarity alone does not catch this.
+            </p>
+          )}
           {lowDiversity.length > 0 && (
             <p className="mt-1.5 text-caption text-warning">
               {lowDiversity.length} field{lowDiversity.length === 1 ? "" : "s"} flagged low
