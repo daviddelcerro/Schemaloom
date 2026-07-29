@@ -638,3 +638,30 @@ def test_a_rejected_value_is_logged_at_info_with_its_reason(tmp_path: Path, capl
     assert "check=validation" in caplog.text
     assert "value is empty or blank" in caplog.text
     assert "check passed" not in caplog.text
+
+
+def test_a_condition_that_matches_no_row_is_named_not_left_as_a_zero(
+    tmp_path: Path, caplog
+) -> None:
+    """A correct condition can still never fire in a short run; the empty column must say so."""
+    schema = copy.deepcopy(_CONDITIONAL_SCHEMA)
+    # Only "open" is ever drawn, so the resolution note applies to nothing.
+    schema["entities"]["issue"]["fields"]["status"]["weights"] = [1.0, 0.0]
+    path = tmp_path / "never.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="sdg.pipeline"):
+        summary = generate_dataset(
+            path,
+            tmp_path / "out",
+            seed=_SEED,
+            provider_config=_config(),
+            provider=EchoProvider(),
+            **_curation_kwargs(_HashEmbeddingModel()),
+        )
+
+    assert summary.never_applicable_fields() == [("issue", "resolution_note")]
+    assert "condition never met" in caplog.text
+    assert "no row met the condition" in summary.format_summary()
+    # A field that does apply to some rows is not swept up in the warning.
+    assert "description" not in caplog.text

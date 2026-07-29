@@ -249,6 +249,24 @@ class GenerationSummary:
             / self.consistency_first_attempt_evaluated
         )
 
+    def never_applicable_fields(self) -> list[tuple[str, str]]:
+        """Return the ``(entity, field)`` pairs whose ``when`` condition matched no row.
+
+        A condition can be correct and still never fire in a short run — a status weighted
+        0.15 misses eight rows about a quarter of the time. The column then comes out empty
+        everywhere, which is a true statement of the data and a very easy one to mistake for
+        a broken field, so it is named rather than left as a zero among other numbers.
+
+        Returns:
+            One pair per field that was skipped on every delivered row, in schema order.
+        """
+        return [
+            (entity_name, field_name)
+            for entity_name, fields in self.skipped_by_condition.items()
+            for field_name, skipped in fields.items()
+            if skipped >= self.rows_per_entity.get(entity_name, 0) > 0
+        ]
+
     def discards_by_check(self, entity: Optional[str] = None) -> dict[str, int]:
         """Count discards per failing gate, optionally scoped to one entity.
 
@@ -286,12 +304,18 @@ class GenerationSummary:
                 f"{self.consistency_first_attempt_failures}/"
                 f"{self.consistency_first_attempt_evaluated} fields failed ({rate:.1%})"
             )
+        never_applicable = set(self.never_applicable_fields())
         for entity_name, fields in self.skipped_by_condition.items():
             delivered = self.rows_per_entity.get(entity_name, 0)
             for field_name, skipped in fields.items():
+                marker = (
+                    "  <-- no row met the condition"
+                    if (entity_name, field_name) in never_applicable
+                    else ""
+                )
                 lines.append(
                     f"  {entity_name}.{field_name}: {delivered - skipped}/{delivered} "
-                    f"generated, {skipped} did not apply (when condition)"
+                    f"generated, {skipped} did not apply (when condition){marker}"
                 )
         if self.plausibility:
             rows_flagged = len({(f.entity, r) for f in self.plausibility for r in f.rows})
@@ -554,7 +578,7 @@ def generate_dataset(
                 )
 
     asyncio.run(_run())
-    return GenerationSummary(
+    summary = GenerationSummary(
         output_dir=out_dir,
         rows_requested=rows_requested,
         rows_per_entity=rows_per_entity,
@@ -566,6 +590,14 @@ def generate_dataset(
         consistency_first_attempt_evaluated=stats.consistency_first_attempt_evaluated,
         consistency_first_attempt_failures=stats.consistency_first_attempt_failures,
     )
+    for entity_name, field_name in summary.never_applicable_fields():
+        _logger.warning(
+            "condition never met: entity=%r field=%r — no row satisfied its 'when', so the "
+            "column is empty everywhere",
+            entity_name,
+            field_name,
+        )
+    return summary
 
 
 def _skipped_by_entity(skipped: dict[tuple[str, str], int]) -> dict[str, dict[str, int]]:
