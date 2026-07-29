@@ -50,9 +50,31 @@ def build_prompt(
     for ref in field_def.context:
         value = _resolve(ref, row, related_rows)
         prompt = prompt.replace("{" + ref.raw + "}", str(value))
+    prompt += _condition_context(field_def, row)
     if rejected_values:
         prompt += _negative_context(rejected_values, rejection_reason)
     return prompt
+
+
+def _condition_context(field_def: LLMField, row: dict[str, Any]) -> str:
+    """State the ``when`` condition's value, unless the template already interpolates it.
+
+    This field exists on this row *because* that value holds — a resolution note because
+    the issue is closed, a damage report because the vehicle came back damaged. Saying so
+    is what stops the text describing a state the row is not in. Schemas that already put
+    the condition field in their `context` get nothing extra, so their prompts are
+    unchanged.
+    """
+    condition = field_def.when
+    if condition is None:
+        return ""
+    if any(ref.relation is None and ref.field == condition.field for ref in field_def.context):
+        return ""
+    return (
+        f"\n\nThis field applies to this row because its {condition.field} is "
+        f"{row.get(condition.field)!r}. Write text consistent with that; do not describe "
+        "the row as being in any other state."
+    )
 
 
 def _negative_context(rejected_values: Sequence[str], rejection_reason: str | None) -> str:

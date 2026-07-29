@@ -106,3 +106,42 @@ def test_rejected_values_are_appended_as_negative_context() -> None:
     assert "first bad bio" in result
     assert "second bad bio" in result
     assert "near-duplicate of an earlier accepted value" in result
+
+
+# ---------------------------------------------------------------------------
+# `when`: the row is in the state that made this field apply
+# ---------------------------------------------------------------------------
+
+
+def _conditional_field(context: list, prompt: str = "Describe it.") -> LLMField:
+    return LLMField(
+        generation_type="llm",
+        prompt=prompt,
+        context=context,
+        when={"field": "status", "in": ["closed", "resolved"]},
+    )
+
+
+def test_a_conditional_field_is_told_the_state_that_made_it_apply() -> None:
+    field = _conditional_field(context=["issue_id"])
+
+    prompt = build_prompt(field, {"issue_id": "i-1", "status": "closed"}, {})
+
+    assert prompt.startswith("Describe it.")
+    assert "its status is 'closed'" in prompt
+    assert "do not describe the row as being in any other state" in prompt
+
+
+def test_a_schema_that_already_passes_the_condition_field_gets_no_extra_text() -> None:
+    """Otherwise every existing conditional prompt would silently change."""
+    field = _conditional_field(context=["status"], prompt="The issue is {status}.")
+
+    prompt = build_prompt(field, {"status": "resolved"}, {})
+
+    assert prompt == "The issue is resolved."
+
+
+def test_a_field_without_a_condition_is_untouched() -> None:
+    field = LLMField(generation_type="llm", prompt="Plain {issue_id}.", context=["issue_id"])
+
+    assert build_prompt(field, {"issue_id": "i-9"}, {}) == "Plain i-9."
