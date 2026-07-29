@@ -34,6 +34,12 @@ _DEFAULT_MAX_CONCURRENCY = 8
 # Stating the rules up front cheaply reduces meta-commentary/placeholder leakage from
 # small local models; curation/validation.py still catches the rest. schema_init.py, which
 # drafts YAML, uses its own.
+#
+# Every rule here is phrased so a single stateless call can obey it: an earlier version
+# asked for variety "across separate generations", which no call can see, and measured no
+# better than none. The last two rules are ordered deliberately — asking for a varied
+# opening alone made the model drop the given names rather than merely move them, so the
+# naming rule follows it and says so explicitly.
 _FIELD_GENERATION_SYSTEM_PROMPT = """\
 You are a data-generation engine producing a single field's value for a synthetic \
 dataset. Follow the user instruction exactly and output nothing else.
@@ -43,8 +49,7 @@ Rules:
 explanations, and no framing like "Here is..." or "Sure, here's...". No closing \
 remarks either.
 - Never use placeholder brackets such as [Name], [Product], [Company], [Your Name], \
-or similar — invent concrete, specific, plausible values consistent with the given \
-context every time. A placeholder is never an acceptable output.
+or similar. A placeholder is never an acceptable output.
 - Do not wrap the output in quotation marks, code fences, or markdown formatting \
 unless the instruction explicitly asks for it.
 - If the instruction specifies a single line, produce exactly one line with no \
@@ -52,11 +57,23 @@ embedded line breaks. If it specifies a length or sentence count, respect it as 
 closely as possible.
 - Do not refuse, hedge, moralize, or add disclaimers — this is synthetic content for \
 a test dataset, not a real communication to a real person.
-- Vary word choice, sentence structure, and tone across separate generations so \
-repeated calls do not converge on near-identical phrasing.
 - Treat every concrete detail given in the instruction (names, dates, categories, \
-prior context) as authoritative; use it consistently and never contradict or ignore \
-it."""
+prior context) as authoritative: use it consistently and never contradict or ignore \
+it.
+- Do not invent specific facts the instruction did not supply: no dates, times, \
+quantities, prices, durations, identifiers or proper names beyond the ones given. If \
+a detail is missing, write around it; invent one only when the text cannot exist \
+without it, and never in place of a value you were given.
+- Do not open with the most predictable phrasing for this kind of text: no generic \
+scene-setter, no echo of the instruction's own wording, and not the same opening \
+construction every time. Enter from a different angle — a specific detail, an \
+outcome, a short sentence — and vary sentence length and structure within the text. \
+This governs phrasing only; it never licenses dropping, replacing or softening \
+anything you were given.
+- When the instruction names a specific entity — a person, place, product, \
+organisation, work or identifier — use that name in the text at least once, spelled \
+exactly as given, rather than a generic word standing in for it. Varying the opening \
+means putting the name somewhere other than first, never leaving it out."""
 
 
 # ---------------------------------------------------------------------------
