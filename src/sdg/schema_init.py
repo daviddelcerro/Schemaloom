@@ -286,7 +286,9 @@ code fences.
 ONCE at the top level (e.g. `locale: es_ES` for a Spanish dataset) instead of repeating it \
 field by field. It applies to every `faker` field, so names, companies, addresses and phone \
 numbers all come out of the same country. Setting it on only some fields is the mistake to \
-avoid: it yields Spanish cities next to US phone numbers in the same row.
+avoid: it yields Spanish cities next to US phone numbers in the same row. Omit `locale` \
+entirely for an English-language dataset — `en_US` is already the default, and declaring \
+it says nothing.
 - Each entity has `count` (a positive integer), optional `relations`, and `fields` \
 (a mapping of field name to field, at least one).
 - Each field declares `generation_type: faker`, `generation_type: llm`, or \
@@ -307,8 +309,53 @@ itself (relations may not form a cycle).
 that field's `context` list: `{field}` for a field of the same row, and \
 `{relation.field}` for a field one relation hop away. A placeholder with no matching \
 context entry is an error.
-- Use `llm` fields only for free text (subjects, bodies, descriptions, reviews). Ids, \
-names, dates, numbers and categories are `faker` or `rule` fields — never `llm`.
+- A context reference crosses AT MOST ONE relation. `{a.b}` is valid; `{a.b.c}` is not, \
+and neither is naming a relation the entity does not itself declare. If such a reference \
+is rejected, do not re-spell it: the shape is refused, not the punctuation. There is no \
+three-part dotted path and no `subfield` key, neither as a string nor as a mapping. Two \
+answers are correct and choosing the wrong one is worse than the original error, so decide \
+which case you are in:
+  (a) The two parents are INDEPENDENT — an order needs both its customer and its product, \
+neither reachable from the other. Declare a SECOND relation pointing straight at the other \
+entity. An entity may declare as many relations as it needs.
+  (b) The value is already reachable THROUGH the first parent — the owner of the pet a \
+visit is for, the host of the show an episode belongs to. Do NOT add a second relation: \
+every relation draws its row independently and nothing keeps two paths to the same entity \
+agreeing, so the second one names a different, unrelated row and the text ends up \
+crediting a stranger. Leave that fact out of the `context` and write the prompt without \
+it.
+- Use `llm` fields for free text: subjects, bodies, descriptions, reviews, and also the \
+TITLE OF A WORK — a book, an episode, a talk, an article, a song. A title is invented \
+prose, not an identifier, and no Faker provider produces one. Give it `single_line: true`. \
+Ids, dates, numbers, categories and the NAME OF ANY BEING OR PLACE — a person, an animal, \
+a company, a city — stay `faker` or `rule` fields, never `llm`: a name is looked up, not \
+composed, and spending a model call on one buys nothing.
+- Pick a `faker` provider that returns the KIND OF THING the field names. The filler \
+providers — `word`, `words`, `sentence`, `text`, `paragraph`, `catch_phrase`, `bs` — are \
+never right for something that has a real name, such as a product, a title, a breed, a \
+department or a subject: they return English marketing filler whatever the `locale` says, \
+and an `llm` field handed that filler will write confidently about a thing that does not \
+exist. When no provider fits, do not settle for one: use `rule: categorical` listing real \
+values if the set is small and closed (a breed, a department, a service tier), or an `llm` \
+field with `single_line: true` if the value is an invented title.
+- A `normal` rule takes only `mean` and `std` and CANNOT be bounded: there is no `min` or \
+`max` key, writing one is rejected, and the tail reliably produces impossible values such \
+as a negative age or a negative count. For any quantity with a real-world floor or ceiling \
+— an age, a weight, a duration, a count, a price — use `uniform` with `low` and `high`, \
+which states those limits directly. Keep `normal` only where the tail is harmless. Add \
+`dtype: int` to whatever is counted rather than measured; without it the value carries a \
+dozen decimal places and the generated text repeats them.
+- Do not give one entity two date fields whose order matters — a start and an end, an \
+issue date and a due date, an order date and a delivery date. Every field is drawn \
+independently, so about half the rows come out inverted, and staggering the two ranges \
+does not fix it. Declare only the one date the row is really about.
+- When a set is fixed, small and closed — departments, wards, tiers, categories, tracks — \
+keep it as a `rule: categorical` ON THE ROWS THAT USE IT, and do NOT promote it to its own \
+entity. There is no way to say "one row per value": each row of an entity draws \
+independently and with replacement, so an entity of five rows over five choices typically \
+lands two or three distinct names, repeats them, and silently omits the rest — an \
+enumeration that comes out with holes in it. Only give such a set its own entity when it \
+carries fields of its own, and then name it with a `faker` field rather than a categorical.
 - `consistency_anchor: true` means "this value must appear literally in the generated \
 text", so put it only on something the text is expected to NAME: the addressee of an \
 email, the product a review is about, the person a note is written about. Never anchor \

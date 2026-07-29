@@ -282,6 +282,77 @@ def test_prompt_asks_for_one_schema_wide_locale_not_per_field() -> None:
     assert "Spanish cities next to US phone numbers" in prompt
 
 
+def test_prompt_forbids_two_hop_references_and_names_the_remedy() -> None:
+    """A rejected two-hop reference was re-spelled, not fixed, until it burned every attempt."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "AT MOST ONE relation" in prompt
+    assert "`{a.b.c}` is not" in prompt
+    # The remedy matters more than the prohibition: the loop kept retrying the same shape.
+    assert "do not re-spell it" in prompt
+    # Both branches, because a second relation to an entity already reachable through the
+    # first draws an unrelated row — a worse defect than the error it was meant to fix.
+    assert "Declare a SECOND relation" in prompt
+    assert "Do NOT add a second relation" in prompt
+    assert "crediting a stranger" in prompt
+
+
+def test_prompt_rejects_the_filler_faker_providers_by_name() -> None:
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    for filler in ("`word`", "`sentence`", "`catch_phrase`", "`bs`", "`paragraph`"):
+        assert filler in prompt
+    assert "rule: categorical` listing real values" in prompt
+
+
+def test_prompt_steers_bounded_quantities_to_uniform_not_to_a_min_key() -> None:
+    """`normal` has no `min`/`max`: asking for them produced a schema the loader rejects."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "CANNOT be bounded" in prompt
+    assert "there is no `min` or `max` key" in prompt
+    assert "use `uniform` with `low` and `high`" in prompt
+    assert "dtype: int" in prompt
+
+
+def test_prompt_rules_out_the_two_structures_that_silently_contradict_themselves() -> None:
+    """Two ordered dates, and a lookup entity named by a categorical: both look fine in YAML."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "two date fields whose order matters" in prompt
+    assert "staggering the two ranges does not fix it" in prompt
+    assert "do NOT promote it to its own" in prompt
+    assert "with replacement" in prompt
+
+
+def test_prompt_resolves_the_title_corner_it_used_to_paint_the_model_into() -> None:
+    """No provider makes a book title, and "names are never llm" left only filler."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "TITLE OF A WORK" in prompt
+    assert "no Faker provider produces one" in prompt
+    # The old blanket ban must not survive alongside the carve-out.
+    assert "NAME OF ANY BEING OR PLACE" in prompt
+
+
+def test_prompt_tells_the_model_to_omit_the_locale_for_english() -> None:
+    """It was declaring `locale: en_US` on some English schemas and not others."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+
+    assert "Omit `locale` entirely for an English-language dataset" in provider.prompts[0]
+
+
 def test_prompt_requires_the_context_to_carry_the_facts_the_prompt_narrates() -> None:
     """A fact the text must state but the context omits is a fact the model invents."""
     provider = _StubProvider(_VALID_SCHEMA)
