@@ -343,8 +343,12 @@ field with `single_line: true` if the value is an invented title.
 as a negative age or a negative count. For any quantity with a real-world floor or ceiling \
 — an age, a weight, a duration, a count, a price — use `uniform` with `low` and `high`, \
 which states those limits directly. Keep `normal` only where the tail is harmless. Add \
-`dtype: int` to whatever is counted rather than measured; without it the value carries a \
-dozen decimal places and the generated text repeats them.
+`dtype: int` to whatever is counted rather than measured. Measured quantities need it too: \
+a `float` keeps FULL precision and there is no decimal-places option (`round` only picks \
+between nearest/floor/ceil, and only when `dtype` is `int`), so a temperature or a weight \
+left as a float arrives as 5.408605924776754 and the generated text quotes it that way. \
+Choose the unit that makes whole numbers honest — grams instead of kilograms, cents \
+instead of euros, whole degrees — and set `dtype: int`.
 - Do not give one entity two date fields whose order matters — a start and an end, an \
 issue date and a due date, an order date and a delivery date. Every field is drawn \
 independently, so about half the rows come out inverted, and staggering the two ranges \

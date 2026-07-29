@@ -321,6 +321,17 @@ def test_prompt_steers_bounded_quantities_to_uniform_not_to_a_min_key() -> None:
     assert "dtype: int" in prompt
 
 
+def test_prompt_says_a_float_cannot_be_rounded_to_decimals() -> None:
+    """`round` is a nearest/floor/ceil mode for ints, not a decimal-places setting."""
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "there is no decimal-places option" in prompt
+    assert "only when `dtype` is `int`" in prompt
+    assert "grams instead of kilograms" in prompt
+
+
 def test_prompt_rules_out_the_two_structures_that_silently_contradict_themselves() -> None:
     """Two ordered dates, and a lookup entity named by a categorical: both look fine in YAML."""
     provider = _StubProvider(_VALID_SCHEMA)
