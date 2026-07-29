@@ -36,6 +36,18 @@ class EchoProvider:
         return prompt
 
 
+class CountingProvider:
+    """Echoes the prompt and counts calls, so a re-generated field is visible."""
+
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        # The counter is part of the value so a silent regeneration changes it.
+        self.call_count += 1
+        return f"{prompt}#{self.call_count}"
+
+
 class ConcurrencyProbeProvider:
     """Tracks the maximum number of concurrently in-flight calls."""
 
@@ -294,6 +306,66 @@ def test_generate_all_fills_all_llm_fields_in_order() -> None:
         # The summary was generated after the bio and interpolated the bio's value,
         # proving llm fields are filled in field order.
         assert row["summary"] == f"Summary using [{row['bio']}] and {row['full_name']}."
+
+
+def _parent_llm_schema() -> dict:
+    """A parent whose own name is llm-generated, plus a child quoting it."""
+    return {
+        "name": "repos",
+        "seed": 5,
+        "entities": {
+            "repo": {
+                "count": 3,
+                "fields": {
+                    "repo_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "name": {
+                        "generation_type": "llm",
+                        "prompt": "Name a repository.",
+                        "context": ["repo_id"],
+                    },
+                },
+            },
+            "issue": {
+                "count": 4,
+                "relations": {"repo": {"entity": "repo"}},
+                "fields": {
+                    "issue_id": {"generation_type": "faker", "provider": "uuid4"},
+                    "body": {
+                        "generation_type": "llm",
+                        "prompt": "Issue for {repo.name}.",
+                        "context": ["repo.name"],
+                    },
+                },
+            },
+        },
+    }
+
+
+def test_already_filled_parent_fields_are_not_regenerated() -> None:
+    """A parent passed as a relation target is context, not work.
+
+    The pipeline fills a child batch by handing the generator its already-curated and
+    already-exported parents alongside it. Regenerating a parent's llm field there
+    rewrote it in memory after export, so the child's text quoted a name its foreign key
+    no longer resolved to — the row shipped describing the wrong parent.
+    """
+    schema = load_schema_from_dict(_parent_llm_schema())
+    structural = StructuralGenerator(schema).generate_all()
+    provider = CountingProvider()
+    generator = SemanticGenerator(schema, _config(), provider)
+
+    repos = structural["repo"]
+    asyncio.run(generator.generate_all({"repo": repos}))
+    names_after_export = [row["name"] for row in repos]
+    calls_after_export = provider.call_count
+
+    asyncio.run(generator.generate_all({"repo": repos, "issue": structural["issue"]}))
+
+    assert [row["name"] for row in repos] == names_after_export
+    assert provider.call_count == calls_after_export + len(structural["issue"])
+    for issue in structural["issue"]:
+        expected = next(r["name"] for r in repos if r["repo_id"] == issue["repo"])
+        assert issue["body"].startswith(f"Issue for {expected}.")
 
 
 def test_cross_relation_context_is_resolved() -> None:

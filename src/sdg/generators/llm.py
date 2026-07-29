@@ -519,6 +519,13 @@ class SemanticGenerator:
         for fname in llm_fields:
             field_def = entity.fields[fname]
             assert isinstance(field_def, LLMField)  # guaranteed by the caller's filter
+            if row.get(fname) is not None:
+                # Already filled, so this row is here as a relation target, not as work:
+                # callers pass parent rows alongside the batch purely so `{parent.field}`
+                # resolves. Regenerating would overwrite a value already curated and
+                # exported, leaving the child's text describing a parent its foreign key
+                # no longer resolves to.
+                continue
             if field_def.when is not None and not field_def.when.holds_for(row):
                 # The field does not apply to this row: leave it unset, spend nothing.
                 self.skipped[(ename, fname)] = self.skipped.get((ename, fname), 0) + 1
