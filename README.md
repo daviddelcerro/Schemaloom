@@ -11,11 +11,12 @@ clean, diverse, curated dataset.
 - **Curation**: semantic de-duplication, schema-compliance validation,
   context-consistency checks, and diversity metrics — rejected rows are
   regenerated, never silently dropped.
+- **Schema drafting**: describe a dataset in plain language and get a valid schema
+  back — the drafter re-prompts itself with its own validation errors until the
+  schema loads.
 - **Interfaces**: web UI, CLI, Python library, REST API.
 - **Export**: CSV, JSONL, Parquet, Hugging Face Datasets, SQLite/Postgres.
 
-
-> Status: early development.
 
 ## Installation
 
@@ -23,10 +24,17 @@ clean, diverse, curated dataset.
 pip install synthetic-data-generator  # not yet published
 ```
 
+From a source checkout:
+
+```bash
+pip install -e .
+```
+
 ## Quickstart
 
 The CLI has two commands: `validate` (load and check a schema) and `generate` (run
-the pipeline and write the dataset). Both take a schema path.
+the pipeline and write the dataset). Both take a schema path. Drafting a schema from a
+description is currently available through the web UI and the REST API only.
 
 ### Validate a schema
 
@@ -121,12 +129,21 @@ uvicorn sdg.interfaces.api:app --reload
 Endpoints:
 
 - `POST /validate` — validate an inline schema; returns counts, generation order, and structured errors.
+- `GET /schema/dsl` — the DSL catalog, introspected from the field models themselves: every
+  field type with its keys, types, requiredness and descriptions.
+- `GET /schema/templates` — the built-in templates (`name`, `description`, YAML `content`).
+- `POST /schema/init` — draft a schema from a natural-language description; returns a draft id.
+- `GET /schema/init/{id}` and `/events` — drafting state, and an SSE stream of each attempt
+  with the validation errors that drove the next one.
 - `POST /runs` — start a run (inline schema + config, including `output_format` and the
   optional `output_target`); returns the run id.
 - `GET /runs` — list runs.
 - `GET /runs/{id}` — current run state and summary.
 - `GET /runs/{id}/events` — Server-Sent Events stream of progress (batch/row/status).
 - `POST /runs/{id}/cancel` — gracefully cancel a run, keeping partial results.
+- `GET /runs/{id}/files` — the exported files (name, entity, size), available mid-run since
+  exporters flush per batch.
+- `GET /runs/{id}/files/{filename}` — download one exported file.
 
 Provider API keys are read from server-side environment variables only — the request
 body never accepts a key.
@@ -142,14 +159,137 @@ npm install
 npm run dev
 ```
 
-The UI (default <http://localhost:5173>) lets you edit a schema with live validation and
-a dependency-graph visualization; run configuration and live progress build on the API
-above.
+The UI (default <http://localhost:5173>) covers the whole flow: start from a built-in
+template or draft a schema from a description, edit it with live validation and a
+dependency-graph visualization, configure and launch a run, watch per-entity progress
+with accept/discard counts, review the generated rows, and download the result.
 
 ## Schema reference
 
-_To be written once the schema DSL is implemented. See `examples/schemas/` for
-working examples._
+A schema is YAML or JSON with the same shape. Unknown keys are rejected everywhere —
+a typo is an error, never a silently ignored setting. Validation errors are aggregated
+and reported together, with the entity, field and key that caused each one.
+
+### Top level
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | Human-readable name for the schema. |
+| `entities` | yes | Named entity definitions (at least one). |
+| `seed` | no | Global seed. Makes structural generation reproducible. |
+| `locale` | no | Default Faker locale for every `faker` field (e.g. `es_ES`), unless a field names its own. Declaring it once is what stops a Spanish dataset arriving with US phone numbers. |
+
+### Entities
+
+```yaml
+entities:
+  order:
+    count: 200                       # rows to generate, > 0
+    relations:
+      customer: {entity: person}
+      reviewer: {entity: person, constraint: "!= customer"}
+    fields:
+      order_id: {generation_type: faker, provider: uuid4}
+      # ...
+```
+
+**The first declared field is the entity's identifier.** Relations point at it, so field
+order is not cosmetic — put the id first.
+
+`relations` maps a relation name to a target `entity`. The optional `constraint` supports
+one form, `"!= <other relation>"`, so a reviewer is never the customer. Relations must form
+a DAG; cycles are reported at load time, as are references to entities that do not exist.
+
+### Fields
+
+Every field declares a `generation_type` of `faker`, `rule`, or `llm`.
+
+#### `faker`
+
+```yaml
+full_name: {generation_type: faker, provider: name}
+city:      {generation_type: faker, provider: city, locale: es_ES}
+```
+
+`provider` is any Faker provider name. `locale` overrides the schema-wide one for this
+field only.
+
+#### `rule`
+
+Five rules, each discriminated by its `rule` key.
+
+```yaml
+age:      {generation_type: rule, rule: normal,  mean: 41, std: 12, dtype: int}
+price:    {generation_type: rule, rule: uniform, low: 5.0, high: 250.0}
+status:   {generation_type: rule, rule: categorical,
+           choices: [open, closed], weights: [0.3, 0.7]}
+created:  {generation_type: rule, rule: datetime_distribution,
+           start: 2024-01-01T00:00:00, end: 2024-12-31T23:59:59,
+           weekday_bias: [1, 1, 1, 1, 1, 0.4, 0.2], hours_peak: [9, 10, 14, 15]}
+total:    {generation_type: rule, rule: derived, from: [price, quantity]}
+```
+
+- `normal` takes `mean` and `std` (`std` > 0). It has **no** `min`/`max` — to bound a
+  number, use `uniform`.
+- `uniform` takes `low` and `high` over `[low, high)`; `high` must exceed `low`.
+- Both numeric rules accept `dtype` (`float` default, or `int`) and `round`
+  (`nearest`/`floor`/`ceil`). `round` applies only when `dtype` is `int` — there is no
+  decimal-places option, so for a value that should read as whole numbers, choose the
+  unit that makes it so.
+- `categorical` needs `weights` the same length as `choices`, non-negative and summing
+  to 1.0.
+- `datetime_distribution` needs `start` before `end`. `weekday_bias` is exactly seven
+  non-negative values (Monday first); `hours_peak` are hours in 0–23.
+- `derived` declares only the dependency (`from`), so generation order can be resolved;
+  the value itself is computed by the generator.
+
+#### `llm`
+
+```yaml
+review_text:
+  generation_type: llm
+  prompt: >-
+    Write a customer review of "{product.name}", which cost {total_eur} euros.
+    Two or three sentences.
+  context:
+    - total_eur
+    - relation: product
+      field: name
+      consistency_anchor: true
+  single_line: false
+  when: {field: status, in: [delivered]}
+```
+
+- `prompt` is a template. Placeholders are the context references in braces; braces with
+  no matching reference are left literal.
+- `context` is required and non-empty — an `llm` field never generates in a vacuum. A
+  reference is either `field` (same row) or `relation.field` (**one hop only**; there is
+  no `a.b.c`). The dict form additionally accepts `consistency_anchor`.
+- `consistency_anchor: true` makes curation require that value to appear in the generated
+  text, discarding and regenerating the row when it does not. Anchoring is opt-in.
+- `single_line: true` rejects text containing a newline — use it for subjects, titles and
+  names, which a chat-tuned model will otherwise pad with line breaks.
+- `when` restricts the field to rows where a **structural** field of the same row matches
+  one of `in`. Rows that fail it leave the field unset and cost no LLM call. This is what
+  keeps an `open` issue from carrying a resolution note.
+
+### Generation order
+
+You never declare an order. It is resolved from the dependencies: entities topologically
+by their relations, and fields within an entity by what their context and `derived` rules
+reference. `sdg validate` prints both, and the web UI draws them.
+
+### Templates and examples
+
+Eight built-in templates ship with the package — `sdg` exports `list_templates`, the API
+serves them at `GET /schema/templates`, and the UI offers them as starting points. They
+are chosen to cover the DSL rather than any domain: a `!=` relation constraint, a purely
+structural schema with no LLM calls at all, a review anchored to its product, single-line
+next to multi-line text, a three-entity chain generating text at two levels, and two
+Spanish schemas showing schema-wide `locale` and a conditional `when` field.
+
+`examples/schemas/` holds standalone examples, including `people.yaml`, which is fully
+structural and therefore runs with no provider or API key.
 
 ## License
 
