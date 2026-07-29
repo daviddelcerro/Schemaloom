@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sdg.curation.consistency import RuleConsistencyChecker
@@ -101,3 +102,15 @@ def test_missing_structural_value_cannot_fail() -> None:
     # If the anchor's structural value is absent, there is nothing to contradict.
     field = _field([_anchor("full_name")])
     assert _check(field, "text with no name", {}).ok
+
+
+def test_an_anchor_that_cannot_be_resolved_is_reported_not_silently_skipped(caplog) -> None:
+    """A quietly unenforced anchor is indistinguishable from one that passed."""
+    field = _field([_anchor("full_name", relation="author")])
+
+    with caplog.at_level(logging.INFO, logger="sdg.curation.consistency"):
+        result = _check(field, "text naming nobody", {}, {})
+
+    assert result.ok  # nothing to compare against, so the value still passes
+    assert "anchor not enforced" in caplog.text
+    assert "author.full_name" in caplog.text

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -617,3 +618,23 @@ def test_author_names_the_rows_supply_are_not_counted_as_repetition(tmp_path: Pa
 
     metric = next(m for m in summary.diversity if m.entity == "post" and m.field == "body")
     assert not metric.repetitive
+
+
+def test_a_rejected_value_is_logged_at_info_with_its_reason(tmp_path: Path, caplog) -> None:
+    """A run that discards rows must say why; passes stay at DEBUG so INFO stays readable."""
+    schema_path = _write_schema(tmp_path)
+
+    with caplog.at_level(logging.INFO, logger="sdg.pipeline"):
+        generate_dataset(
+            schema_path,
+            tmp_path / "out",
+            seed=_SEED,
+            provider_config=_config(),
+            provider=EmptyProvider(),
+            **_curation_kwargs(_HashEmbeddingModel()),
+        )
+
+    assert "check failed" in caplog.text
+    assert "check=validation" in caplog.text
+    assert "value is empty or blank" in caplog.text
+    assert "check passed" not in caplog.text

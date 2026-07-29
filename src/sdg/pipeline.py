@@ -760,7 +760,12 @@ def _log_check(
     passed: bool,
     reason: Optional[str],
 ) -> None:
-    """Log one gate's result for one field at DEBUG (pass, or fail with its reason)."""
+    """Log one gate's result: a pass at DEBUG, a rejection at INFO with its reason.
+
+    The levels are deliberately different. Passes are the common case and would drown a run
+    at INFO; a rejection is the thing anyone reading a log is looking for, and leaving it at
+    DEBUG meant a normal run recorded no evidence of why any value was refused.
+    """
     if passed:
         _logger.debug(
             "check passed: entity=%r row_id=%r field=%r check=%s",
@@ -770,7 +775,7 @@ def _log_check(
             check,
         )
     else:
-        _logger.debug(
+        _logger.info(
             "check failed: entity=%r row_id=%r field=%r check=%s reason=%s",
             entity_name,
             row_id,

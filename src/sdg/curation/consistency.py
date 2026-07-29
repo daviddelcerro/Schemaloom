@@ -11,6 +11,7 @@ insensitive, and any meaningful token counts ("Ana García" is satisfied by "gar
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from abc import ABC, abstractmethod
@@ -18,6 +19,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from ..schema.models import ContextRef, LLMField
+
+_logger = logging.getLogger(__name__)
 
 # Tokens shorter than this are ignored when looking for a partial match: single
 # letters and initials match far too much text to be evidence of anything.
@@ -105,7 +108,14 @@ class RuleConsistencyChecker(ConsistencyChecker):
                 continue
             expected = self._resolve(ref, row, related_rows)
             if expected is None:
-                # No structural value to check against; nothing to contradict.
+                # No structural value to check against; nothing to contradict. Said out
+                # loud, because an anchor that quietly stops being enforced looks exactly
+                # like an anchor that passed.
+                _logger.info(
+                    "anchor not enforced: reference %r resolved to None, so nothing "
+                    "required it to appear in the text",
+                    ref.raw,
+                )
                 continue
             if not self._appears(str(expected), normalized_text):
                 return ConsistencyResult(
