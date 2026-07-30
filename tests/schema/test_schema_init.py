@@ -350,10 +350,39 @@ def test_prompt_resolves_the_title_corner_it_used_to_paint_the_model_into() -> N
     _run(provider)
     prompt = provider.prompts[0]
 
-    assert "TITLE OF A WORK" in prompt
+    assert "INVENTED NAME OF A THING" in prompt
     assert "no Faker provider produces one" in prompt
     # The old blanket ban must not survive alongside the carve-out.
     assert "NAME OF ANY BEING OR PLACE" in prompt
+
+
+def test_prompt_covers_a_manufactured_thing_not_just_a_work() -> None:
+    """A medicine is neither a work nor a being, and that gap re-opened `catch_phrase`.
+
+    An audited draft named medicines with `catch_phrase`, so a Spanish pharmacy dataset
+    advised patients on how to take "Synchronized multimedia software".
+    """
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "medicine, a product, a dish, a game, a route" in prompt
+    assert "never fall back to a filler provider" in prompt
+
+
+def test_prompt_bans_anchoring_an_attribution_or_a_title_field() -> None:
+    """A misplaced anchor does not fail quietly: curation regenerates until the text obeys.
+
+    A drafted schema anchored the inventor's name on a patent `title`, so every title was
+    regenerated until it read "... and Method for Bobby Smith".
+    """
+    provider = _StubProvider(_VALID_SCHEMA)
+    _run(provider)
+    prompt = provider.prompts[0]
+
+    assert "the inventor of a patent" in prompt
+    assert "ATTRIBUTED" in prompt
+    assert "field that is itself a NAME OR TITLE" in prompt
 
 
 def test_prompt_tells_the_model_to_omit_the_locale_for_english() -> None:

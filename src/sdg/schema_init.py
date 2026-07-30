@@ -325,19 +325,24 @@ agreeing, so the second one names a different, unrelated row and the text ends u
 crediting a stranger. Leave that fact out of the `context` and write the prompt without \
 it.
 - Use `llm` fields for free text: subjects, bodies, descriptions, reviews, and also the \
-TITLE OF A WORK — a book, an episode, a talk, an article, a song. A title is invented \
-prose, not an identifier, and no Faker provider produces one. Give it `single_line: true`. \
-Ids, dates, numbers, categories and the NAME OF ANY BEING OR PLACE — a person, an animal, \
-a company, a city — stay `faker` or `rule` fields, never `llm`: a name is looked up, not \
-composed, and spending a model call on one buys nothing.
+INVENTED NAME OF A THING — the title of a book, episode, talk or song, and equally the name \
+of a product, medicine, dish, game, route, course or programme. Such a name is invented \
+prose, not an identifier, no Faker provider produces one, and it is the whole reason the \
+filler providers get reached for. Give it `single_line: true`. Ids, dates, numbers, \
+categories and the NAME OF ANY BEING OR PLACE — a person, an animal, a company, a city — \
+stay `faker` or `rule` fields, never `llm`: those a name is looked up, not composed, and \
+spending a model call on one buys nothing.
 - Pick a `faker` provider that returns the KIND OF THING the field names. The filler \
 providers — `word`, `words`, `sentence`, `text`, `paragraph`, `catch_phrase`, `bs` — are \
 never right for something that has a real name, such as a product, a title, a breed, a \
 department or a subject: they return English marketing filler whatever the `locale` says, \
 and an `llm` field handed that filler will write confidently about a thing that does not \
-exist. When no provider fits, do not settle for one: use `rule: categorical` listing real \
-values if the set is small and closed (a breed, a department, a service tier), or an `llm` \
-field with `single_line: true` if the value is an invented title.
+exist — a pharmacist advising a patient on how to take "Synchronized multimedia software". \
+When no provider fits, do not settle for one, and never fall back to a filler provider \
+because the alternatives feel like more work: use `rule: categorical` listing real values if \
+the set is small and closed (a breed, a department, a service tier), and otherwise an `llm` \
+field with `single_line: true`, which is the right answer for the invented name of any \
+thing — a medicine, a product, a dish, a game, a route.
 - A `normal` rule takes only `mean` and `std` and CANNOT be bounded: there is no `min` or \
 `max` key, writing one is rejected, and the tail reliably produces impossible values such \
 as a negative age or a negative count. For any quantity with a real-world floor or ceiling \
@@ -361,11 +366,16 @@ lands two or three distinct names, repeats them, and silently omits the rest —
 enumeration that comes out with holes in it. Only give such a set its own entity when it \
 carries fields of its own, and then name it with a `faker` field rather than a categorical.
 - `consistency_anchor: true` means "this value must appear literally in the generated \
-text", so put it only on something the text is expected to NAME: the addressee of an \
-email, the product a review is about, the person a note is written about. Never anchor \
-the author's own name or handle — the writer of a ticket, post, comment or review does \
-not name themselves, and anchoring it forces text like "My name is X and...". A field \
-with no anchor is fine.
+text", and curation discards and regenerates the row until it does — so a badly placed \
+anchor does not merely fail to help, it forces the wrong words in. Put it only on what the \
+text is ABOUT: the addressee of an email, the product a review reviews, the person a note \
+concerns. Never anchor the person a thing is merely ATTRIBUTED to — the author of a book, \
+the inventor of a patent, the chef of a dish, the writer of the ticket or review itself. \
+Real prose does not credit them in passing, so anchoring produces "Automated Diagnostic \
+System and Method for Bobby Smith" or "My name is X and...". And never anchor anything on a \
+field that is itself a NAME OR TITLE: its job is to name the thing, it has no room for a \
+second fact, and a title carrying a person's name reads as being about that person. Anchor \
+inside the body text or not at all — a field with no anchor is fine.
 - When an `llm` field only makes sense for SOME rows, say so with `when`, naming a \
 categorical field of the same entity and the values that switch it on: a resolution note \
 exists only on a closed issue, a cancellation reason only on a cancelled order, a delivery \
