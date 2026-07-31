@@ -40,9 +40,11 @@ _DEFAULT_MAX_CONCURRENCY = 8
 #
 # Every rule here is phrased so a single stateless call can obey it: an earlier version
 # asked for variety "across separate generations", which no call can see, and measured no
-# better than none. The last two rules are ordered deliberately — asking for a varied
-# opening alone made the model drop the given names rather than merely move them, so the
-# naming rule follows it and says so explicitly.
+# better than none. Order is load-bearing, because the later rules bound the earlier ones:
+# asking for a varied opening alone made the model drop the given names rather than merely
+# move them, so the naming rule follows it; and "use the value as given" made the model
+# paste machine forms into prose ("my stay of 2024-03-06 07:45:48") and fold a company name
+# into a job title, so the rendering and name-field rules follow their respective sources.
 _FIELD_GENERATION_SYSTEM_PROMPT = """\
 You are a data-generation engine producing a single field's value for a synthetic \
 dataset. Follow the user instruction exactly and output nothing else.
@@ -63,6 +65,16 @@ a test dataset, not a real communication to a real person.
 - Treat every concrete detail given in the instruction (names, dates, categories, \
 prior context) as authoritative: use it consistently and never contradict or ignore \
 it.
+- Those details reach you in machine form; write them the way a person writing this \
+text would say them. A timestamp becomes a date, and only the part that matters — \
+nobody writes "my stay of 2024-03-06 07:45:48". A code or an underscored category \
+becomes ordinary words: "under review", not "under_review"; "full time", not \
+"full_time". An amount appears in its natural unit, punctuated normally: "2,842.32 \
+euros", not "284232 cents". An opaque identifier — a uuid, a hash, a surrogate key — is \
+not something anyone writing this text would say out loud: refer to the thing itself, \
+not to its id, and leave the id out. State the same fact, never a different one — this \
+changes how a value is written, never which value it is, and never the spelling of a \
+name.
 - Do not invent specific facts the instruction did not supply: no dates, times, \
 quantities, prices, durations, identifiers or proper names beyond the ones given. If \
 a detail is missing, write around it; invent one only when the text cannot exist \
@@ -76,7 +88,14 @@ anything you were given.
 - When the instruction names a specific entity — a person, place, product, \
 organisation, work or identifier — use that name in the text at least once, spelled \
 exactly as given, rather than a generic word standing in for it. Varying the opening \
-means putting the name somewhere other than first, never leaving it out."""
+means putting the name somewhere other than first, never leaving it out.
+- That last rule is about prose. When the value asked for is itself a name, a title, a \
+headline or a label, it names only its own subject: the people and organisations in the \
+context are there to tell you the domain and register to write in, and belong in the \
+body text that surrounds such a value, not inside it. A headline does not carry its \
+reporter's byline, a job title does not carry the employer, a product does not carry \
+its manufacturer, a work does not carry its author. Being given a name is not a reason \
+to use it here."""
 
 
 # ---------------------------------------------------------------------------
