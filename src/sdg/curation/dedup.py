@@ -12,6 +12,7 @@ behind this interface.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
@@ -21,6 +22,16 @@ _DEFAULT_MODEL_NAME = "all-MiniLM-L6-v2"
 _DEFAULT_THRESHOLD = 0.92
 # Guards against dividing by zero when normalising a degenerate (all-zero) vector.
 _NORM_EPSILON = 1e-12
+
+# Short values — titles, names, subjects — sit in a blind spot between the two diversity
+# defences: cosine reads "Clockwork Heist" and "Clockwork Cartography" as different, and
+# the phrase detector needs five words where these have two. A measured run produced five
+# of six game titles opening "Clockwork" and four of six route names opening "Granite",
+# and neither gate discarded a single row. So short values also get a lexical rule.
+_DEFAULT_SHORT_MAX_WORDS = 6
+_DEFAULT_OPENING_CHARS = 4
+_DEFAULT_OPENING_MIN = 3
+_DEFAULT_OPENING_SHARE = 0.5
 
 
 @runtime_checkable
@@ -78,22 +89,37 @@ def _normalize(vector: np.ndarray) -> np.ndarray:
     return vector / (norm + _NORM_EPSILON)
 
 
+def _opening(value: str, chars: int) -> str:
+    """Return a value's normalised leading characters, or ``""`` if there are too few.
+
+    Characters rather than words, so the rule reads a language that does not space its
+    words the same way it reads one that does. Case, accents and punctuation are folded
+    away so ``"Clockwork Heist"`` and ``"clockwork-cartography"`` share an opening.
+    """
+    decomposed = unicodedata.normalize("NFKD", value.strip().casefold())
+    kept = [character for character in decomposed if character.isalnum()]
+    return "".join(kept[:chars]) if len(kept) >= chars else ""
+
+
 @dataclass(frozen=True)
 class DedupResult:
     """The outcome of checking one value against previously accepted values.
 
     Attributes:
         is_duplicate: True when similarity to some accepted value exceeded the
-            threshold.
+            threshold, or when a short value repeated an already-dominant opening.
         similarity: The highest cosine similarity found (0.0 when nothing was stored
             yet for this ``(entity, field)``).
         embedding: The value's unit-normalised embedding, so a caller that accepts the
             row can register it without re-embedding.
+        reason: Why the value was rejected, when the cause was not cosine similarity.
+            ``None`` leaves the caller to describe the similarity itself.
     """
 
     is_duplicate: bool
     similarity: float
     embedding: np.ndarray
+    reason: Optional[str] = None
 
 
 class SemanticDeduplicator:
@@ -112,6 +138,10 @@ class SemanticDeduplicator:
         model: Optional[EmbeddingModel] = None,
         model_name: str = _DEFAULT_MODEL_NAME,
         threshold: float = _DEFAULT_THRESHOLD,
+        short_max_words: int = _DEFAULT_SHORT_MAX_WORDS,
+        opening_chars: int = _DEFAULT_OPENING_CHARS,
+        opening_min: int = _DEFAULT_OPENING_MIN,
+        opening_share: float = _DEFAULT_OPENING_SHARE,
     ) -> None:
         """Build a deduplicator.
 
@@ -119,16 +149,31 @@ class SemanticDeduplicator:
             model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
             model_name: Identifier for the default model (ignored when ``model`` is given).
             threshold: Cosine similarity in ``[0.0, 1.0]`` above which a value is a duplicate.
+            short_max_words: Values with at most this many words get the opening rule; longer
+                prose is left to cosine and the phrase detector.
+            opening_chars: How many leading characters make up the opening compared.
+            opening_min: How many accepted values must already share an opening before it can
+                reject anything, so a small batch is never judged on one or two values.
+            opening_share: Fraction of the field's accepted values an opening must reach to
+                start rejecting.
 
         Raises:
-            ValueError: If ``threshold`` is outside ``[0.0, 1.0]``.
+            ValueError: If ``threshold`` or ``opening_share`` is outside ``[0.0, 1.0]``.
         """
         if not 0.0 <= threshold <= 1.0:
             raise ValueError(f"threshold must be in [0.0, 1.0] (got {threshold})")
+        if not 0.0 <= opening_share <= 1.0:
+            raise ValueError(f"opening_share must be in [0.0, 1.0] (got {opening_share})")
         self._model = model if model is not None else default_embedding_model(model_name)
         self.threshold = threshold
+        self.short_max_words = short_max_words
+        self.opening_chars = opening_chars
+        self.opening_min = opening_min
+        self.opening_share = opening_share
         # (entity, field) -> stacked unit-normalised embeddings of accepted values.
         self._store: dict[tuple[str, str], list[np.ndarray]] = {}
+        # (entity, field) -> how many accepted short values began with each opening.
+        self._openings: dict[tuple[str, str], dict[str, int]] = {}
 
     def check(self, entity: str, field: str, value: str) -> DedupResult:
         """Check ``value`` against accepted values for ``(entity, field)`` only.
@@ -147,21 +192,55 @@ class SemanticDeduplicator:
         """
         embedding = _embed_one(self._model, value)
         stored = self._store.get((entity, field))
-        if not stored:
-            return DedupResult(is_duplicate=False, similarity=0.0, embedding=embedding)
-        similarities = np.asarray(stored, dtype=np.float64) @ embedding
-        peak = float(np.max(similarities))
-        return DedupResult(
-            is_duplicate=peak > self.threshold, similarity=peak, embedding=embedding
+        peak = 0.0
+        if stored:
+            peak = float(np.max(np.asarray(stored, dtype=np.float64) @ embedding))
+            if peak > self.threshold:
+                return DedupResult(is_duplicate=True, similarity=peak, embedding=embedding)
+        crowded = self._crowded_opening(entity, field, value)
+        if crowded is not None:
+            return DedupResult(
+                is_duplicate=True, similarity=peak, embedding=embedding, reason=crowded
+            )
+        return DedupResult(is_duplicate=False, similarity=peak, embedding=embedding)
+
+    def _crowded_opening(self, entity: str, field: str, value: str) -> Optional[str]:
+        """Return why a short value's opening is already over-used, or ``None``.
+
+        Deliberately blunt: it cannot tell a naming convention (every pharmacy really is
+        called "Farmacia X") from a model that ran out of ideas, because nothing lexical
+        can. It waits for an opening to both repeat ``opening_min`` times and dominate
+        ``opening_share`` of the field before rejecting, and every bound is a constructor
+        argument, so a schema that genuinely wants a shared prefix can raise them.
+        """
+        if len(value.split()) > self.short_max_words:
+            return None
+        opening = _opening(value, self.opening_chars)
+        counts = self._openings.get((entity, field))
+        if not opening or not counts:
+            return None
+        seen, total = counts.get(opening, 0), sum(counts.values())
+        if seen < self.opening_min or seen < total * self.opening_share:
+            return None
+        return (
+            f"opening {opening!r} already begins {seen} of {total} accepted values for "
+            f"this field; short values need distinct openings"
         )
 
-    def register(self, entity: str, field: str, embedding: np.ndarray) -> None:
-        """Record an accepted value's embedding so later values dedup against it.
+    def register(self, entity: str, field: str, embedding: np.ndarray, value: str = "") -> None:
+        """Record an accepted value so later values dedup against it.
 
         Args:
             entity: The entity the accepted value belongs to.
             field: The ``llm`` field the accepted value belongs to.
             embedding: The unit-normalised embedding from the value's
                 :class:`DedupResult`.
+            value: The accepted text. Omitting it keeps the embedding store correct but
+                leaves the opening rule with nothing to compare against.
         """
         self._store.setdefault((entity, field), []).append(embedding)
+        if value and len(value.split()) <= self.short_max_words:
+            opening = _opening(value, self.opening_chars)
+            if opening:
+                counts = self._openings.setdefault((entity, field), {})
+                counts[opening] = counts.get(opening, 0) + 1

@@ -46,7 +46,10 @@ _SCHEMA: dict[str, Any] = {
                 "post_id": {"generation_type": "faker", "provider": "uuid4"},
                 "body": {
                     "generation_type": "llm",
-                    "prompt": "Post {post_id} by {author.full_name}.",
+                    # The id leads so each body opens differently: a fixture where every
+                    # value began "Post ..." is itself the repeated opening curation now
+                    # rejects, and would fail these tests for the wrong reason.
+                    "prompt": "{post_id} posted by {author.full_name}.",
                     "context": [
                         "post_id",
                         {"relation": "author", "field": "full_name", "consistency_anchor": True},
@@ -184,7 +187,7 @@ def test_happy_path_delivers_all_rows_and_reports_diversity(tmp_path: Path) -> N
     users_by_id = {u["user_id"]: u for u in user_rows}
     for post in post_rows:
         author = users_by_id[post["author"]]
-        assert post["body"] == f"Post {post['post_id']} by {author['full_name']}."
+        assert post["body"] == f"{post['post_id']} posted by {author['full_name']}."
 
     # Diversity is always reported, even though nothing was rejected.
     assert any(m.entity == "post" and m.field == "body" for m in summary.diversity)
@@ -474,12 +477,12 @@ _CONDITIONAL_SCHEMA: dict[str, Any] = {
                 },
                 "description": {
                     "generation_type": "llm",
-                    "prompt": "Describe {issue_id}.",
+                    "prompt": "{issue_id} described.",
                     "context": ["issue_id"],
                 },
                 "resolution_note": {
                     "generation_type": "llm",
-                    "prompt": "How {issue_id} was fixed.",
+                    "prompt": "{issue_id} was fixed thus.",
                     "context": ["issue_id"],
                     "when": {"field": "status", "in": ["closed"]},
                 },

@@ -702,7 +702,10 @@ async def _curate_batch(
         )
         if outcome.ok:
             for field_name, embedding in outcome.embeddings.items():
-                deduplicator.register(entity_name, field_name, embedding)
+                value = row.get(field_name)
+                deduplicator.register(
+                    entity_name, field_name, embedding, value if isinstance(value, str) else ""
+                )
             accepted.append(row)
             progress(_row_accepted_event(entity_name, row_id, row))
             continue
@@ -856,7 +859,7 @@ async def _curate_field(
             dedup = deduplicator.check(entity_name, field_name, value)
             if dedup.is_duplicate:
                 last_check = _CHECK_DEDUP
-                last_reason = (
+                last_reason = dedup.reason or (
                     f"near-duplicate of an earlier accepted value "
                     f"(cosine {dedup.similarity:.3f} > threshold {deduplicator.threshold})"
                 )

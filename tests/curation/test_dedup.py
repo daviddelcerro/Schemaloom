@@ -110,3 +110,123 @@ def test_threshold_is_respected() -> None:
     dedup.register("post", "body", first.embedding)
     second = dedup.check("post", "body", "a2")
     assert not second.is_duplicate
+
+
+class OrthogonalEmbeddingModel:
+    """Gives every distinct string its own axis, so cosine never flags anything.
+
+    Isolates the lexical opening rule: whatever it rejects, the embeddings did not.
+    """
+
+    _DIM = 64
+
+    def __init__(self) -> None:
+        self._index: dict[str, int] = {}
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        matrix = np.zeros((len(texts), self._DIM), dtype=np.float64)
+        for row, text in enumerate(texts):
+            matrix[row, self._index.setdefault(text, len(self._index)) % self._DIM] = 1.0
+        return matrix
+
+
+def _lexical(**overrides: object) -> SemanticDeduplicator:
+    return SemanticDeduplicator(model=OrthogonalEmbeddingModel(), **overrides)
+
+
+def _accept_all(dedup: SemanticDeduplicator, values: list[str]) -> list[str]:
+    """Feed values through check/register in order; return the ones that were accepted."""
+    accepted = []
+    for value in values:
+        result = dedup.check("game", "title", value)
+        if not result.is_duplicate:
+            dedup.register("game", "title", result.embedding, value)
+            accepted.append(value)
+    return accepted
+
+
+def test_short_values_sharing_an_opening_are_rejected() -> None:
+    """The measured defect: five of six generated game titles began "Clockwork"."""
+    titles = [
+        "Clockwork Conspiracy: Gears of Greed",
+        "Clockwork Cartography",
+        "Clockwork Heist",
+        "Clockwork Conundrum",
+        "Clockwork Syndicate",
+        "Throne of Whispers",
+    ]
+
+    accepted = _accept_all(_lexical(), titles)
+
+    assert accepted == titles[:3] + ["Throne of Whispers"]
+
+
+def test_the_rejection_reason_names_the_opening_not_a_cosine() -> None:
+    dedup = _lexical()
+    _accept_all(dedup, ["Granite Whispers", "Granite Symphony", "Granite Shroud"])
+
+    result = dedup.check("game", "title", "Granite Phantoms")
+
+    assert result.is_duplicate
+    assert result.reason is not None
+    assert "'gran'" in result.reason
+
+
+def test_an_opening_below_the_minimum_is_left_alone() -> None:
+    """Two values may share an opening: a naming convention is not a defect."""
+    values = ["Omepranor", "Omeprotect", "Ibuflam"]
+
+    assert _accept_all(_lexical(), values) == values
+
+
+def test_a_minority_opening_survives_a_larger_field() -> None:
+    """Three shared openings out of ten is under the share, so nothing is rejected."""
+    shared = [f"Alpha {n}" for n in range(3)]
+    varied = ["Boreal cut", "Cinder rise", "Delta arc", "Ember fall", "Fjord line",
+              "Gale mark", "Harbour end"]
+
+    assert _accept_all(_lexical(), shared + varied) == shared + varied
+
+
+def test_long_prose_is_left_to_cosine_and_the_phrase_detector() -> None:
+    """The rule is for names and titles; long text opening alike is not evidence."""
+    values = [
+        f"The station reported an unusual reading on the {n}th of the month, well outside"
+        f" the seasonal range recorded in previous years."
+        for n in range(5)
+    ]
+
+    assert _accept_all(_lexical(), values) == values
+
+
+def test_the_opening_rule_reads_a_language_without_spaces() -> None:
+    """Being character-based rather than word-based, it works with no spaces at all."""
+    values = ["特製味噌ラーメン", "特製味噌つけ麺", "特製味噌まぜそば", "特製味噌担々麺"]
+
+    assert _accept_all(_lexical(), values) == values[:3]
+
+
+def test_the_opening_length_is_the_knob_for_a_dense_script() -> None:
+    """Four characters of Japanese carry about as much as four English words.
+
+    ``特製味噌`` and ``特製醤油`` already differ by the default opening, so a script that
+    packs more meaning per character wants a shorter one — which is why the length is an
+    argument rather than a constant.
+    """
+    values = ["特製味噌ラーメン", "特製醤油ラーメン", "特製塩ラーメン", "特製豚骨ラーメン"]
+
+    assert _accept_all(_lexical(), values) == values
+    assert _accept_all(_lexical(opening_chars=2), values) == values[:3]
+
+
+def test_thresholds_are_tunable_for_a_schema_that_wants_a_shared_prefix() -> None:
+    values = ["Farmacia Central", "Farmacia del Prado", "Farmacia Nueva", "Farmacia Sur"]
+
+    assert _accept_all(_lexical(opening_min=99), values) == values
+
+
+def test_opening_share_outside_the_unit_interval_is_rejected() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="opening_share"):
+        _lexical(opening_share=1.5)
