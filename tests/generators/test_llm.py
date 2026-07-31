@@ -48,6 +48,18 @@ class CountingProvider:
         return f"{prompt}#{self.call_count}"
 
 
+class BlankThenCleanProvider:
+    """Answers blank the first ``blank_times`` calls, then returns real text."""
+
+    def __init__(self, blank_times: int) -> None:
+        self._blank_times = blank_times
+        self.call_count = 0
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.call_count += 1
+        return "   \n " if self.call_count <= self._blank_times else "real text"
+
+
 class ConcurrencyProbeProvider:
     """Tracks the maximum number of concurrently in-flight calls."""
 
@@ -366,6 +378,40 @@ def test_already_filled_parent_fields_are_not_regenerated() -> None:
     for issue in structural["issue"]:
         expected = next(r["name"] for r in repos if r["repo_id"] == issue["repo"])
         assert issue["body"].startswith(f"Issue for {expected}.")
+
+
+def test_a_blank_completion_is_retried_as_a_provider_failure() -> None:
+    """Blank text is the provider failing to answer, not the model answering badly.
+
+    Returned as a value it reached curation, which rewrote the prompt and escalated
+    temperature against a provider that had produced nothing — spending the row's whole
+    regeneration budget on something no prompt can fix.
+    """
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    structural = StructuralGenerator(schema).generate_all()
+    provider = BlankThenCleanProvider(blank_times=2)
+    config = _config(max_retries=3, retry_base_delay_seconds=0.0)
+
+    result = asyncio.run(SemanticGenerator(schema, config, provider).generate_all(structural))
+
+    assert provider.call_count == 3  # two blanks retried, third accepted
+    assert all(row["text"] == "real text" for row in result["item"])
+
+
+def test_a_provider_that_only_ever_answers_blank_fails_the_field() -> None:
+    """Exhausting retries on blank text must surface as a failure, not an empty value."""
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    structural = StructuralGenerator(schema).generate_all()
+    config = _config(max_retries=1, retry_base_delay_seconds=0.0)
+
+    with pytest.raises(FieldGenerationError) as caught:
+        asyncio.run(
+            SemanticGenerator(schema, config, BlankThenCleanProvider(blank_times=99)).generate_all(
+                structural
+            )
+        )
+
+    assert "empty completion" in str(caught.value)
 
 
 def test_cross_relation_context_is_resolved() -> None:

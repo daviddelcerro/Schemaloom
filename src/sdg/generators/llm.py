@@ -18,6 +18,7 @@ its standard environment variables.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -27,6 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..schema.models import LLMField, Schema
 from .context import build_prompt
 from .structural import GeneratedData
+
+_logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_CONCURRENCY = 8
 
@@ -181,6 +184,14 @@ class GenerationFailure:
 
 class LLMGenerationError(RuntimeError):
     """Base class for semantic-generation failures."""
+
+
+class EmptyCompletionError(LLMGenerationError):
+    """A provider answered with blank text, which is a provider failure, not a bad value.
+
+    Raised inside the retry loop so an empty answer takes the same retry-then-fail-over
+    path as a timeout or a 500, instead of reaching curation as an invalid field value.
+    """
 
 
 class FieldGenerationError(LLMGenerationError):
@@ -555,8 +566,12 @@ class SemanticGenerator:
             try:
                 return await self._generate_with_retry(spec, prompt, semaphore, temperature)
             except Exception as exc:  # noqa: BLE001 - recorded and surfaced structurally
-                # ponytail: temporary debug print — remove once the provider error is diagnosed
-                print(f"[LLM ERROR] {spec.provider}/{spec.model}: {type(exc).__name__}: {exc}")
+                _logger.info(
+                    "provider exhausted: provider=%r model=%r error=%s",
+                    spec.provider,
+                    spec.model,
+                    f"{type(exc).__name__}: {exc}",
+                )
                 attempts.append(
                     ProviderAttempt(provider=spec.provider, model=spec.model, error=str(exc))
                 )
@@ -586,7 +601,7 @@ class SemanticGenerator:
         for attempt in range(self.config.max_retries + 1):
             try:
                 async with semaphore:
-                    return await self.provider.generate(
+                    text = await self.provider.generate(
                         prompt,
                         model=spec.model,
                         system=_FIELD_GENERATION_SYSTEM_PROMPT,
@@ -594,6 +609,17 @@ class SemanticGenerator:
                         temperature=effective_temperature,
                         timeout=self.config.request_timeout_seconds,
                     )
+                # A blank completion is the provider failing to answer, not the model
+                # answering badly. Returning it sends the value down the curation retry
+                # path, which rewrites the prompt and escalates temperature against a
+                # provider that produced nothing — spending the row's whole regeneration
+                # budget on a problem no prompt can fix. Retrying and then failing over
+                # is the response that matches the cause.
+                if not text.strip():
+                    raise EmptyCompletionError(
+                        f"{spec.provider}/{spec.model} returned an empty completion"
+                    )
+                return text
             except Exception as exc:  # noqa: BLE001 - retried, then bubbled to fallback
                 last_error = exc
                 if attempt < self.config.max_retries:
