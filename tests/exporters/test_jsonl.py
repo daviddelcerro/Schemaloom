@@ -62,12 +62,17 @@ def test_serialises_datetimes_as_isoformat(tmp_path: Path) -> None:
     assert _read(tmp_path / "event.jsonl") == [{"when": "2024-01-02T09:30:00"}]
 
 
-def test_empty_batch_writes_nothing(tmp_path: Path) -> None:
+def test_empty_batch_still_creates_the_file(tmp_path: Path) -> None:
+    """An entity whose every row was discarded must not vanish from the output.
+
+    With no file, a consumer cannot tell "this entity produced nothing" from "this
+    schema never had that entity", so the run's failure disappears from its own result.
+    """
     with JsonlExporter(tmp_path) as exporter:
         exporter.write("person", [])
 
-    # An empty batch must not even create the file.
-    assert not (tmp_path / "person.jsonl").exists()
+    assert (tmp_path / "person.jsonl").exists()
+    assert (tmp_path / "person.jsonl").read_text(encoding="utf-8") == ""
 
 
 def test_close_is_idempotent(tmp_path: Path) -> None:

@@ -55,11 +55,22 @@ def test_each_entity_gets_its_own_file(tmp_path: Path) -> None:
     assert (tmp_path / "message.csv").exists()
 
 
-def test_empty_batch_writes_nothing(tmp_path: Path) -> None:
+def test_empty_batch_still_creates_the_file(tmp_path: Path) -> None:
+    """An entity whose every row was discarded must not vanish from the output."""
     with CsvExporter(tmp_path) as exporter:
         exporter.write("person", [])
 
-    assert not (tmp_path / "person.csv").exists()
+    assert (tmp_path / "person.csv").exists()
+    assert (tmp_path / "person.csv").read_text(encoding="utf-8") == ""
+
+
+def test_empty_batch_does_not_truncate_rows_already_written(tmp_path: Path) -> None:
+    """A later empty batch must not reopen and blank a file that already has rows."""
+    with CsvExporter(tmp_path) as exporter:
+        exporter.write("person", [{"person_id": "1", "name": "Ada"}])
+        exporter.write("person", [])
+
+    assert "Ada" in (tmp_path / "person.csv").read_text(encoding="utf-8")
 
 
 def test_close_is_idempotent(tmp_path: Path) -> None:

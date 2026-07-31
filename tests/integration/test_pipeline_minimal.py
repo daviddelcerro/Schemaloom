@@ -213,8 +213,9 @@ def test_validation_failures_discard_rows_and_are_reported(tmp_path: Path) -> No
     assert summary.discards_by_check("post") == {"validation": 8}
     assert all(d.check == "validation" and d.field == "body" for d in summary.discards)
 
-    # Discarded rows are never exported: the post file is not written at all.
-    assert not (out_dir / "post.jsonl").exists()
+    # Discarded rows are never exported, but the entity still gets a file: an absent one
+    # is indistinguishable from an entity the schema never declared.
+    assert (out_dir / "post.jsonl").read_text(encoding="utf-8") == ""
     assert len(_read_jsonl(out_dir / "user.jsonl")) == 5
 
 
@@ -236,7 +237,7 @@ def test_consistency_failures_discard_rows_and_are_reported(tmp_path: Path) -> N
     # Text never mentions the author -> the consistency gate rejects every post.
     assert summary.rows_per_entity["post"] == 0
     assert summary.discards_by_check("post") == {"consistency": 8}
-    assert not (out_dir / "post.jsonl").exists()
+    assert (out_dir / "post.jsonl").read_text(encoding="utf-8") == ""
 
 
 def test_regeneration_recovers_rows_within_retry_budget(tmp_path: Path) -> None:
@@ -364,7 +365,7 @@ def test_permanent_consistency_failure_discards_after_exactly_max_retries(
     assert summary.rows_per_entity["post"] == 0
     assert summary.discard_count == 1
     assert summary.discards_by_check("post") == {"consistency": 1}
-    assert not (out_dir / "post.jsonl").exists()
+    assert (out_dir / "post.jsonl").read_text(encoding="utf-8") == ""
 
     # (b) regenerate_field ran exactly max_retries times: the loop is hard-bounded.
     assert calls["regenerations"] == max_retries

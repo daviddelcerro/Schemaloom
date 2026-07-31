@@ -46,13 +46,27 @@ class CsvExporter(Exporter):
         return self.output_dir / f"{entity}.csv"
 
     def write(self, entity: str, rows: Sequence[dict[str, Any]]) -> None:
-        """Append ``rows`` to ``entity``'s file, writing the header on first use."""
+        """Append ``rows`` to ``entity``'s file, writing the header on first use.
+
+        An empty batch still creates the file, headerless: an entity whose every row was
+        discarded otherwise leaves no file, which a consumer cannot tell apart from an
+        entity the schema never declared. The header needs a row to name the columns, so
+        an all-empty entity yields an empty file rather than a header-only one.
+        """
         if not rows:
+            self._touch(entity)
             return
         writer = self._writer_for(entity, rows[0])
         for row in rows:
             writer.writerow({key: _to_cell(value) for key, value in row.items()})
         self._handles[entity].flush()
+
+    def _touch(self, entity: str) -> None:
+        """Create the entity's file if nothing has opened it yet, leaving it empty."""
+        if entity in self._writers:
+            return
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.path_for(entity).touch()
 
     def _writer_for(self, entity: str, first_row: dict[str, Any]) -> "csv.DictWriter":
         """Return the entity's writer, opening the file and writing the header once."""

@@ -42,9 +42,12 @@ class JsonlExporter(Exporter):
         return handle
 
     def write(self, entity: str, rows: Sequence[dict[str, Any]]) -> None:
-        """Append ``rows`` to ``entity``'s file, one JSON object per line."""
-        if not rows:
-            return
+        """Append ``rows`` to ``entity``'s file, one JSON object per line.
+
+        An empty batch still opens the file. An entity whose every row was discarded
+        otherwise leaves no file at all, which reads to a consumer exactly like an entity
+        the schema never declared — the run's own failure disappears from its output.
+        """
         handle = self._handle_for(entity)
         for row in rows:
             handle.write(json.dumps(row, ensure_ascii=False, default=json_default))
