@@ -5,7 +5,12 @@ import {
   getSchemaInit,
   subscribeToSchemaInitEvents,
 } from "../../api/client.js";
-import ProviderModelFields, { inputClass } from "../common/ProviderModelFields.jsx";
+import ProviderModelFields, {
+  DEFAULT_MODEL,
+  DEFAULT_PROVIDER,
+  apiBaseError,
+  inputClass,
+} from "../common/ProviderModelFields.jsx";
 
 // "Generate from a description": the second way to get a starting schema, next to the template
 // picker. It POSTs to /schema/init and streams the drafting run's attempts — the backend drafts,
@@ -31,8 +36,9 @@ import ProviderModelFields, { inputClass } from "../common/ProviderModelFields.j
  */
 export default function SchemaInit({ onDrafted, confirmReplace }) {
   const [description, setDescription] = useState("");
-  const [provider, setProvider] = useState("ollama");
-  const [model, setModel] = useState("llama3");
+  const [provider, setProvider] = useState(DEFAULT_PROVIDER);
+  const [model, setModel] = useState(DEFAULT_MODEL[DEFAULT_PROVIDER]);
+  const [apiBase, setApiBase] = useState("");
   const [modelEdited, setModelEdited] = useState(false);
   // status: "idle" | "starting" | "running" | "done" | "error"
   const [status, setStatus] = useState("idle");
@@ -47,7 +53,8 @@ export default function SchemaInit({ onDrafted, confirmReplace }) {
   useEffect(() => () => unsubscribeRef.current?.(), []);
 
   const busy = status === "starting" || status === "running";
-  const canGenerate = description.trim() !== "" && model.trim() !== "" && !busy;
+  const canGenerate =
+    description.trim() !== "" && model.trim() !== "" && apiBaseError(apiBase) === null && !busy;
 
   function finish(payload) {
     if (doneRef.current) return;
@@ -114,6 +121,7 @@ export default function SchemaInit({ onDrafted, confirmReplace }) {
         description: description.trim(),
         provider,
         model: model.trim(),
+        ...(apiBase.trim() !== "" && { api_base: apiBase.trim() }),
       });
     } catch (err) {
       setError(err.message || "Could not start schema drafting.");
@@ -183,6 +191,8 @@ export default function SchemaInit({ onDrafted, confirmReplace }) {
           setModelEdited(true);
         }}
         modelError={model.trim() === "" ? "Model is required." : null}
+        apiBase={apiBase}
+        onApiBaseChange={setApiBase}
       />
 
       {attempts.length > 0 && <AttemptList attempts={attempts} />}

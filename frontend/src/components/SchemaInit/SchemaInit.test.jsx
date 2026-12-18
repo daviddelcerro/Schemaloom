@@ -39,15 +39,15 @@ describe("SchemaInit", () => {
 
   it("posts the description with the picked provider and model, and never a key", async () => {
     render(<SchemaInit onDrafted={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText(/provider/i), { target: { value: "openai" } });
+    fireEvent.change(screen.getByLabelText(/provider/i), { target: { value: "gemini" } });
     await generate("orders and customers");
 
     const body = createSchemaInit.mock.calls[0][0];
     expect(body).toEqual({
       description: "orders and customers",
-      provider: "openai",
+      provider: "gemini",
       // The model follows the provider default until the user edits it.
-      model: "gpt-4o-mini",
+      model: "gemini-3.5-flash-lite",
     });
     expect(JSON.stringify(body)).not.toMatch(/key|token|secret/i);
   });

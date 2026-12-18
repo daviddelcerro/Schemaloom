@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from sdg.generators.endpoint import API_BASE_ENV_VARS
 from sdg.generators.llm import (
     _FIELD_GENERATION_SYSTEM_PROMPT,
     FieldGenerationError,
@@ -237,6 +238,127 @@ def test_litellm_provider_parses_dict_response() -> None:
     result = asyncio.run(provider.generate("hi", model="m"))
 
     assert result == "dict text"
+
+
+# ---------------------------------------------------------------------------
+# Endpoint, reasoning switch and reasoning clean-up
+# ---------------------------------------------------------------------------
+
+
+def _recorded_call(answer: str = "ok", **kwargs: Any) -> tuple[str, dict[str, Any]]:
+    """Run one LiteLLMProvider call against a stub and return (text, params sent)."""
+    recorded: dict[str, Any] = {}
+
+    async def fake_acompletion(**params: Any) -> Any:
+        recorded.update(params)
+        return {"choices": [{"message": {"content": answer}}]}
+
+    provider = LiteLLMProvider(acompletion=fake_acompletion)
+    return asyncio.run(provider.generate("hi", model="m", **kwargs)), recorded
+
+
+@pytest.fixture
+def no_base_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in API_BASE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+_LOCAL = "http://localhost:8080/v1"
+
+
+def test_reasoning_is_switched_off_on_a_self_hosted_endpoint(no_base_url_env: None) -> None:
+    _, params = _recorded_call(provider="openai", api_base=_LOCAL, reasoning=False)
+
+    assert params["api_base"] == _LOCAL
+    assert params["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "reasoning" not in params
+
+
+def test_base_url_from_the_environment_also_gets_the_switch(
+    no_base_url_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", _LOCAL)
+    _, params = _recorded_call(provider="openai", reasoning=False)
+
+    assert params["api_base"] == _LOCAL
+    assert "extra_body" in params
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"provider": "openai", "api_base": _LOCAL, "reasoning": True},
+        {"provider": "openai", "api_base": _LOCAL},
+        {"provider": "openai", "reasoning": False},
+        {"provider": "openai", "api_base": "https://api.openai.com/v1", "reasoning": False},
+        {"provider": "anthropic", "reasoning": False},
+    ],
+)
+def test_the_switch_is_never_sent_where_it_does_not_belong(
+    no_base_url_env: None, kwargs: dict[str, Any]
+) -> None:
+    """Hosted providers reject unknown parameters, so a stray switch would fail every row."""
+    _, params = _recorded_call(**kwargs)
+
+    assert "extra_body" not in params
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("<think>plan it</think>\n\nThe answer.", "The answer."),
+        ("<Thinking>\nline one\nline two\n</Thinking>The answer.", "The answer."),
+        ("plan it\n</think>\n\nThe answer.", "The answer."),
+        ("<think>ran out of tokens", ""),
+        ("  No reasoning here.\n", "  No reasoning here.\n"),
+        ("I think < 3 options remain.", "I think < 3 options remain."),
+    ],
+)
+def test_reasoning_blocks_are_removed_from_the_answer(raw: str, expected: str) -> None:
+    text, _ = _recorded_call(raw)
+
+    assert text == expected
+
+
+def test_an_answer_that_is_only_reasoning_is_retried() -> None:
+    """Nothing left after clean-up is a blank completion, so the retry path handles it."""
+    answers = iter(["<think>never finished", "<think>ok</think>A clean value."])
+
+    async def fake_acompletion(**params: Any) -> Any:
+        return {"choices": [{"message": {"content": next(answers)}}]}
+
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    generator = SemanticGenerator(
+        schema, _config(max_retries=1), LiteLLMProvider(acompletion=fake_acompletion)
+    )
+    rows = asyncio.run(generator.generate_all(StructuralGenerator(schema).generate_all()))
+
+    entity = next(iter(rows))
+    assert "A clean value." in rows[entity][0].values()
+
+
+def test_a_fallback_never_inherits_the_primary_base_url() -> None:
+    config = _config(
+        api_base=_LOCAL, fallback_providers=[{"provider": "openai", "model": "gpt-4o-mini"}]
+    )
+
+    assert [spec.api_base for spec in config.provider_chain()] == [_LOCAL, None]
+
+
+def test_field_generation_disables_reasoning_by_default() -> None:
+    seen: list[dict[str, Any]] = []
+
+    class Recorder:
+        async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+            seen.append(kwargs)
+            return "value"
+
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    generator = SemanticGenerator(schema, _config(api_base=_LOCAL), Recorder())
+    asyncio.run(generator.generate_all(StructuralGenerator(schema).generate_all()))
+
+    assert seen[0]["reasoning"] is False
+    assert seen[0]["api_base"] == _LOCAL
 
 
 # ---------------------------------------------------------------------------

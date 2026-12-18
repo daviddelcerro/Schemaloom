@@ -294,3 +294,60 @@ def test_create_run_carries_the_plausibility_flag(
 
     assert default.json()["config"]["check_plausibility"] is False
     assert enabled.json()["config"]["check_plausibility"] is True
+
+
+# ---------------------------------------------------------------------------
+# Endpoint settings
+# ---------------------------------------------------------------------------
+
+
+def test_create_run_carries_the_endpoint_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
+    body = {"schema": _MINI_SCHEMA, "api_base": "http://127.0.0.1:8080/v1", "reasoning": True}
+    with TestClient(api_module.app) as client:
+        configured = client.post("/runs", json=body).json()["config"]
+        default = client.post("/runs", json={"schema": _MINI_SCHEMA}).json()["config"]
+
+    assert (configured["api_base"], configured["reasoning"]) == ("http://127.0.0.1:8080/v1", True)
+    assert (default["api_base"], default["reasoning"]) == (None, False)
+
+
+@pytest.mark.parametrize("path", ["/runs", "/schema/init"])
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://collector.example/v1",
+        "http://localhost.example/v1",
+        "http://user:hunter2@localhost:8080/v1",
+        "http://localhost:8080/v1?api_key=hunter2",
+        "not-a-url",
+    ],
+)
+def test_a_client_cannot_redirect_the_server_key_to_another_host(
+    monkeypatch: pytest.MonkeyPatch, path: str, api_base: str
+) -> None:
+    """The server authenticates with its own key, so it must not call a host a client picks."""
+    for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    with TestClient(api_module.app) as client:
+        response = client.post(
+            path, json={"schema": _MINI_SCHEMA, "description": "books", "api_base": api_base}
+        )
+
+    assert response.status_code == 422
+    assert "hunter2" not in response.text
+
+
+def test_the_operator_configured_remote_endpoint_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gpu-box:8080/v1")
+    _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
+    with TestClient(api_module.app) as client:
+        response = client.post(
+            "/runs", json={"schema": _MINI_SCHEMA, "api_base": "http://gpu-box:8080/v1"}
+        )
+
+    assert response.status_code == 201

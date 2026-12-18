@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 from sdg.config import RunConfig
 from sdg.pipeline import generate_dataset
 
@@ -47,3 +49,19 @@ def test_every_kwarg_is_a_real_pipeline_parameter() -> None:
 def test_plausibility_flag_reaches_the_pipeline() -> None:
     assert RunConfig().to_pipeline_kwargs()["check_plausibility"] is False
     assert RunConfig(check_plausibility=True).to_pipeline_kwargs()["check_plausibility"] is True
+
+
+def test_endpoint_and_reasoning_reach_the_provider_config() -> None:
+    config = RunConfig(api_base=" http://localhost:8080/v1 ", reasoning=True)
+    provider_config = config.to_pipeline_kwargs()["provider_config"]
+
+    assert provider_config.api_base == "http://localhost:8080/v1"
+    assert provider_config.reasoning is True
+    assert RunConfig().to_pipeline_kwargs()["provider_config"].reasoning is False
+
+
+def test_a_credential_in_the_base_url_is_refused_without_repeating_it() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        RunConfig(api_base="http://user:hunter2@localhost:8080/v1")
+
+    assert "hunter2" not in str(excinfo.value)

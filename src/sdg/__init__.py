@@ -8,7 +8,7 @@ detail that may move. A one-shot generation is::
     summary = sdg.generate_dataset(
         "schema.yaml",
         "out",
-        **sdg.RunConfig(provider="ollama", model="llama3").to_pipeline_kwargs(),
+        **sdg.RunConfig(api_base="http://localhost:8080/v1").to_pipeline_kwargs(),
     )
     print(summary.format_summary())
 

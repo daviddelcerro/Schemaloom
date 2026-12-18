@@ -23,6 +23,7 @@ from typing import Optional
 import typer
 
 from ..config import RunConfig
+from ..generators.endpoint import API_BASE_ENV_VARS, DEFAULT_MODEL, DEFAULT_PROVIDER
 from ..pipeline import GenerationSummary, generate_dataset
 from ..schema.loader import SchemaValidationError, load_schema
 from ..schema.models import Schema
@@ -143,14 +144,27 @@ def generate(
         help="Random seed for structural generation; overrides the schema's seed.",
     ),
     provider: Provider = typer.Option(
-        Provider.OLLAMA,
+        Provider(DEFAULT_PROVIDER),
         "--provider",
         help="LLM provider for free-text fields (only used if the schema has llm fields).",
     ),
     model: str = typer.Option(
-        "llama3",
+        DEFAULT_MODEL,
         "--model",
         help="Model name within the chosen provider.",
+    ),
+    api_base: Optional[str] = typer.Option(
+        None,
+        "--api-base",
+        help=(
+            "Base URL of the provider's endpoint, e.g. a local OpenAI-compatible server. "
+            f"Falls back to {API_BASE_ENV_VARS[0]} for --provider openai. Never put a key in it."
+        ),
+    ),
+    reasoning: bool = typer.Option(
+        False,
+        "--reasoning/--no-reasoning",
+        help="Let a self-hosted model think before writing each field (slower).",
     ),
     output_format: OutputFormat = typer.Option(
         OutputFormat.JSONL,
@@ -199,6 +213,8 @@ def generate(
             row_overrides=_parse_row_overrides(rows),
             provider=provider.value,
             model=model,
+            api_base=api_base,
+            reasoning=reasoning,
             output_format=output_format.value,
             output_target=target,
             check_plausibility=check_plausibility,

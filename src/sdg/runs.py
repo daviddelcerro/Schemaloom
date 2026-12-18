@@ -397,6 +397,8 @@ def run_to_dict(run: Run) -> dict[str, Any]:
             "rows": run.config.row_overrides,
             "provider": run.config.provider,
             "model": run.config.model,
+            "api_base": run.config.api_base,
+            "reasoning": run.config.reasoning,
             "output_format": run.config.output_format,
             "output_target": run.config.output_target,
             "batch_size": run.config.batch_size,

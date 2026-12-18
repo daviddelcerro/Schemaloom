@@ -41,9 +41,10 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ._events import ProgressEmitter, ProgressEvent, noop_emitter
+from .generators.endpoint import validate_api_base
 from .generators.llm import LiteLLMProvider, LLMProvider
 from .schema.dsl import dsl_catalog
 from .schema.loader import SchemaValidationError, load_schema_from_dict
@@ -80,6 +81,8 @@ class SchemaInitConfig(BaseModel):
         provider: The ``litellm`` provider name (e.g. ``"ollama"``, ``"openai"``). Never
             hardcoded; always config.
         model: The model name within that provider.
+        api_base: Base URL of the provider's endpoint; ``None`` uses the environment or the
+            provider's own.
         temperature: Sampling temperature. Defaults low: this is a structured-output task
             where correctness beats variety.
         max_attempts: How many drafts the loop may produce in total, counting the first.
@@ -88,13 +91,16 @@ class SchemaInitConfig(BaseModel):
             slow local model cannot hang an init run indefinitely.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    api_base: Optional[str] = None
     temperature: float = 0.2
     max_attempts: int = Field(default=3, ge=1)
     request_timeout_seconds: float = Field(default=120.0, gt=0)
+
+    _check_api_base = field_validator("api_base")(validate_api_base)
 
 
 @dataclass(frozen=True)
@@ -199,11 +205,16 @@ async def _call_provider(
     prompt: str, config: SchemaInitConfig, provider: Optional[LLMProvider]
 ) -> str:
     """Run one freeform completion through the single provider interface."""
-    llm = provider if provider is not None else LiteLLMProvider()
+    if provider is not None:
+        llm = provider
+    else:
+        llm = LiteLLMProvider()
+        llm.require_endpoint(config.provider, config.model, config.api_base)
     return await llm.generate(
         prompt,
         model=config.model,
         provider=config.provider,
+        api_base=config.api_base,
         temperature=config.temperature,
         timeout=config.request_timeout_seconds,
     )

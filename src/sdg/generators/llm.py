@@ -19,14 +19,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..schema.models import LLMField, Schema
 from .context import build_prompt
+from .endpoint import (
+    is_self_hosted_openai,
+    require_endpoint,
+    resolve_api_base,
+    validate_api_base,
+)
 from .structural import GeneratedData
 
 _logger = logging.getLogger(__name__)
@@ -109,12 +116,18 @@ class ProviderSpec(BaseModel):
     Attributes:
         provider: A ``litellm`` provider name (e.g. ``"openai"``, ``"ollama"``).
         model: The model name within that provider (e.g. ``"gpt-4o-mini"``).
+        api_base: Base URL of the endpoint; ``None`` uses the environment or the provider's
+            own.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # Inputs are hidden because a rejected URL may hold the credential it was rejected for.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    api_base: str | None = None
+
+    _check_api_base = field_validator("api_base")(validate_api_base)
 
 
 class LLMGenerationConfig(BaseModel):
@@ -123,6 +136,11 @@ class LLMGenerationConfig(BaseModel):
     Attributes:
         provider: The primary provider name.
         model: The primary model name.
+        api_base: Base URL of the primary endpoint (e.g. a local OpenAI-compatible server).
+            Fallback endpoints carry their own and never inherit this one.
+        reasoning: Let the model think before answering. Off by default: one short field
+            does not need it and it multiplies the tokens per row. Only self-hosted
+            OpenAI-compatible endpoints are told; other providers keep their own default.
         fallback_providers: Endpoints tried, in order, after the primary is exhausted.
         temperature: Sampling temperature passed to the provider.
         max_concurrency: Maximum number of concurrent in-flight LLM calls.
@@ -135,10 +153,12 @@ class LLMGenerationConfig(BaseModel):
         max_temperature: Ceiling the escalating regeneration temperature is clamped to.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    api_base: str | None = None
+    reasoning: bool = False
     fallback_providers: list[ProviderSpec] = Field(default_factory=list)
     temperature: float = 0.7
     max_concurrency: int = Field(default=_DEFAULT_MAX_CONCURRENCY, gt=0)
@@ -148,9 +168,12 @@ class LLMGenerationConfig(BaseModel):
     retry_temperature_increment: float = Field(default=0.2, ge=0)
     max_temperature: float = Field(default=1.0, gt=0)
 
+    _check_api_base = field_validator("api_base")(validate_api_base)
+
     def provider_chain(self) -> list[ProviderSpec]:
         """Return the primary endpoint followed by the fallback endpoints, in order."""
-        return [ProviderSpec(provider=self.provider, model=self.model), *self.fallback_providers]
+        primary = ProviderSpec(provider=self.provider, model=self.model, api_base=self.api_base)
+        return [primary, *self.fallback_providers]
 
     def temperature_for_retry(self, retry_number: int) -> float:
         """Return the sampling temperature for a given regeneration attempt.
@@ -251,7 +274,8 @@ class LLMProvider(Protocol):
             model: The model name to use.
             system: Optional system-role framing sent ahead of ``prompt``; ``None`` sends
                 no system message, so each caller supplies its own framing.
-            **kwargs: Provider-agnostic options (e.g. ``provider``, ``temperature``).
+            **kwargs: Provider-agnostic options (e.g. ``provider``, ``temperature``,
+                ``api_base``, ``reasoning``).
 
         Returns:
             The generated text.
@@ -275,13 +299,30 @@ class LiteLLMProvider:
             return self._acompletion
         import litellm  # imported lazily: keeps litellm an optional call-time dependency
 
+        # Otherwise litellm prints a banner to stdout per call for any model id with a prefix
+        # it does not know (such as "Qwen/..."), burying the run summary.
+        litellm.suppress_debug_info = True
         return litellm.acompletion
+
+    def require_endpoint(self, provider: str, model: str, api_base: str | None) -> None:
+        """Raise ``MissingEndpointError`` if the default model has no server to run on."""
+        self._resolve_acompletion()  # importing litellm may load a .env
+        require_endpoint(provider, model, api_base)
 
     async def generate(
         self, prompt: str, *, model: str, system: str | None = None, **kwargs: Any
     ) -> str:
-        """Generate text via ``litellm.acompletion`` and return the message content."""
+        """Generate text via ``litellm.acompletion`` and return the message content.
+
+        ``reasoning=False`` switches the model's thinking off where the endpoint is a
+        self-hosted OpenAI-compatible server; ``None`` or ``True`` leaves its default. Any
+        reasoning block that still reaches the text is removed.
+        """
         provider = kwargs.pop("provider", None)
+        reasoning = kwargs.pop("reasoning", None)
+        # Resolved first: importing litellm may load a .env into the environment.
+        acompletion = self._resolve_acompletion()
+        api_base = resolve_api_base(provider or "", kwargs.pop("api_base", None))
         messages: list[dict[str, str]] = []
         if system is not None:
             messages.append({"role": "system", "content": system})
@@ -292,9 +333,41 @@ class LiteLLMProvider:
         }
         if provider is not None:
             params["custom_llm_provider"] = provider
+        if api_base is not None:
+            params["api_base"] = api_base
         params.update(kwargs)
-        response = await self._resolve_acompletion()(**params)
-        return _extract_text(response)
+        if reasoning is False and is_self_hosted_openai(provider or "", api_base):
+            # In extra_body because litellm does not know the parameter, and only for
+            # self-hosted servers because OpenAI itself rejects unknown ones.
+            params["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+        response = await acompletion(**params)
+        return strip_reasoning(_extract_text(response))
+
+
+_REASONING_TAG = r"(?:think|thinking|reasoning)"
+_REASONING_BLOCK = re.compile(rf"<({_REASONING_TAG})>.*?</\1>", re.DOTALL | re.IGNORECASE)
+_REASONING_ORPHAN_CLOSE = re.compile(rf"\A.*</{_REASONING_TAG}>", re.DOTALL | re.IGNORECASE)
+_REASONING_UNCLOSED = re.compile(rf"\A\s*<{_REASONING_TAG}>.*\Z", re.DOTALL | re.IGNORECASE)
+
+
+def strip_reasoning(text: str) -> str:
+    """Remove reasoning blocks a model leaked into its answer.
+
+    Besides complete ``<think>...</think>`` blocks this handles the two truncated shapes: a
+    closing tag alone (the chat template emitted the opening one) and an opening tag alone
+    (the token budget ran out mid-thought), which leaves nothing and so counts as a blank
+    completion.
+
+    Args:
+        text: The raw completion.
+
+    Returns:
+        The answer alone; ``text`` unchanged when it holds no reasoning.
+    """
+    cleaned = _REASONING_BLOCK.sub("", text)
+    cleaned = _REASONING_ORPHAN_CLOSE.sub("", cleaned)
+    cleaned = _REASONING_UNCLOSED.sub("", cleaned)
+    return text if cleaned == text else cleaned.strip()
 
 
 def _extract_text(response: Any) -> str:
@@ -621,6 +694,8 @@ class SemanticGenerator:
                         model=spec.model,
                         system=_FIELD_GENERATION_SYSTEM_PROMPT,
                         provider=spec.provider,
+                        api_base=spec.api_base,
+                        reasoning=self.config.reasoning,
                         temperature=effective_temperature,
                         timeout=self.config.request_timeout_seconds,
                     )

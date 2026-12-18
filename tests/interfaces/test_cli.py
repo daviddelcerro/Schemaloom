@@ -343,3 +343,42 @@ def test_without_debug_only_clean_message(tmp_path: Path, monkeypatch: pytest.Mo
     assert result.exit_code != 0
     assert "Error: forced failure" in result.output
     assert "Traceback" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# endpoint settings
+# ---------------------------------------------------------------------------
+
+
+def test_generate_forwards_the_endpoint_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(cli_module, "generate_dataset", capture)
+    runner.invoke(
+        app,
+        ["generate", "schema.yaml", "--api-base", "http://localhost:8080/v1", "--reasoning"],
+    )
+
+    assert seen["provider_config"].api_base == "http://localhost:8080/v1"
+    assert seen["provider_config"].reasoning is True
+
+
+def test_generate_without_an_endpoint_explains_what_to_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default model needs a server; failing up front beats exhausting every row."""
+    # Empty rather than deleted: litellm reads a local .env but never overrides a set name.
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    monkeypatch.setenv("OPENAI_API_BASE", "")
+    schema_path = _write_llm_schema(tmp_path, user_count=1, post_count=1)
+
+    result = runner.invoke(app, ["generate", str(schema_path), "-o", str(tmp_path / "out")])
+
+    assert result.exit_code == 1
+    assert "--api-base" in result.output and "OPENAI_BASE_URL" in result.output

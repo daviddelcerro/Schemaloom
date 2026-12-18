@@ -3,7 +3,9 @@ import { useMemo, useState } from "react";
 import { createRun } from "../../api/client.js";
 import ProviderModelFields, {
   DEFAULT_MODEL,
+  DEFAULT_PROVIDER,
   FieldError,
+  apiBaseError,
   inputClass,
 } from "../common/ProviderModelFields.jsx";
 import Segmented from "../common/Segmented.jsx";
@@ -66,14 +68,16 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
   const [rows, setRows] = useState(() =>
     Object.fromEntries(entityOrder.map((name) => [name, String(report.entities[name].count)])),
   );
-  const [provider, setProvider] = useState("ollama");
-  const [model, setModel] = useState(DEFAULT_MODEL.ollama);
+  const [provider, setProvider] = useState(DEFAULT_PROVIDER);
+  const [model, setModel] = useState(DEFAULT_MODEL[DEFAULT_PROVIDER]);
+  const [apiBase, setApiBase] = useState("");
   const [modelEdited, setModelEdited] = useState(false);
   const [outputFormat, setOutputFormat] = useState("jsonl");
   const [outputTarget, setOutputTarget] = useState("");
   const [seed, setSeed] = useState("");
   const [batchSize, setBatchSize] = useState(String(DEFAULT_BATCH_SIZE));
   const [checkPlausibility, setCheckPlausibility] = useState(false);
+  const [reasoning, setReasoning] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
@@ -95,6 +99,7 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
     seedError !== null ||
     batchError !== null ||
     modelError !== null ||
+    apiBaseError(apiBase) !== null ||
     targetError !== null;
 
   function handleProviderChange(next, defaultModel) {
@@ -122,6 +127,12 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
       model: model.trim(),
       output_format: outputFormat,
     };
+    if (apiBase.trim() !== "") {
+      body.api_base = apiBase.trim();
+    }
+    if (reasoning) {
+      body.reasoning = true;
+    }
     if (targetSpec && outputTarget.trim() !== "") {
       body.output_target = outputTarget.trim();
     }
@@ -205,6 +216,8 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
                 setModelEdited(true);
               }}
               modelError={modelError}
+              apiBase={apiBase}
+              onApiBaseChange={setApiBase}
             />
           </div>
 
@@ -307,6 +320,23 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
                       Audits each batch for impossible field combinations (a studio with four
                       bedrooms). One extra model call per batch; flagged rows are reported in the
                       run summary, never discarded.
+                    </span>
+                  </span>
+                </label>
+
+                <label htmlFor="reasoning" className="mt-4 flex items-start gap-2.5">
+                  <input
+                    id="reasoning"
+                    type="checkbox"
+                    checked={reasoning}
+                    onChange={(e) => setReasoning(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line-focus"
+                  />
+                  <span>
+                    <span className="text-body text-ink-secondary">Let the model reason</span>
+                    <span className="mt-0.5 block text-caption text-ink-tertiary">
+                      Self-hosted models think before writing each field. Slower, and rarely
+                      worth it for short text.
                     </span>
                   </span>
                 </label>

@@ -252,6 +252,8 @@ class LLMPlausibilityChecker(PlausibilityChecker):
                 prompt,
                 model=self._config.model,
                 provider=self._config.provider,
+                api_base=self._config.api_base,
+                reasoning=self._config.reasoning,
                 system=_SYSTEM_PROMPT,
                 temperature=self._config.temperature,
                 timeout=self._config.request_timeout_seconds,

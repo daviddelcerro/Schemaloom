@@ -312,6 +312,7 @@ def init_run_to_dict(run: InitRun) -> dict[str, Any]:
         "config": {
             "provider": run.config.provider,
             "model": run.config.model,
+            "api_base": run.config.api_base,
             "temperature": run.config.temperature,
             "max_attempts": run.config.max_attempts,
         },

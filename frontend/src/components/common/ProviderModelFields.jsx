@@ -1,10 +1,13 @@
-// The provider/model pair, shared by every surface that commissions an LLM call: the run
+// The provider/model/base-URL trio, shared by every surface that commissions an LLM call: the run
 // configuration form (POST /runs) and the schema-drafting panel (POST /schema/init). Both
 // backend bodies take the same provider enum and a free-text model, so they take the same
 // control here — one component, so the two can't drift apart.
 //
 // It never renders an API-key field: credentials come from the server environment (or, on the
 // hosted demo, from a session the UI does not own). No code path here touches a secret.
+
+/** The default pairing: an open-weights model on a self-hosted OpenAI-compatible server. */
+export const DEFAULT_PROVIDER = "openai";
 
 /** Provider enum, mirroring the backend's shared `Provider`. */
 export const PROVIDERS = ["ollama", "openai", "anthropic", "gemini"];
@@ -15,7 +18,7 @@ export const PROVIDERS = ["ollama", "openai", "anthropic", "gemini"];
  */
 export const DEFAULT_MODEL = {
   ollama: "llama3",
-  openai: "gpt-4o-mini",
+  openai: "Qwen/Qwen4-35B-A3B",
   anthropic: "claude-3-5-haiku",
   gemini: "gemini-3.5-flash-lite",
 };
@@ -57,7 +60,21 @@ export function FieldError({ entity, message }) {
 }
 
 /**
- * Provider select + model text input, side by side.
+ * Why a base URL can't be sent, or null when it can (empty means "server default"). Only the
+ * shape is checked here; which hosts the server agrees to call is the backend's decision.
+ *
+ * @param {string} value
+ * @returns {?string}
+ */
+export function apiBaseError(value) {
+  const trimmed = value.trim();
+  return trimmed === "" || /^https?:\/\/[^\s/]+/.test(trimmed)
+    ? null
+    : "Use an http(s) URL, e.g. http://localhost:8080/v1.";
+}
+
+/**
+ * Provider select + model text input side by side, with the endpoint's base URL below.
  *
  * The model auto-follows the provider's default until the user edits it once; after that the
  * choice is theirs and a provider switch leaves it alone. That "edited" bit is owned by the
@@ -72,6 +89,8 @@ export function FieldError({ entity, message }) {
  *   decide whether to adopt the default (it hasn't been edited) or keep the current model.
  * @param {(model: string) => void} props.onModelChange
  * @param {?string} [props.modelError]  Rendered under the pair when set.
+ * @param {string} props.apiBase        Base URL of the endpoint; empty uses the server's own.
+ * @param {(apiBase: string) => void} props.onApiBaseChange
  */
 export default function ProviderModelFields({
   idPrefix,
@@ -80,9 +99,13 @@ export default function ProviderModelFields({
   onProviderChange,
   onModelChange,
   modelError = null,
+  apiBase,
+  onApiBaseChange,
 }) {
   const providerId = `${idPrefix}-provider`;
   const modelId = `${idPrefix}-model`;
+  const apiBaseId = `${idPrefix}-api-base`;
+  const baseError = apiBaseError(apiBase);
 
   return (
     <div>
@@ -120,6 +143,28 @@ export default function ProviderModelFields({
         </div>
       </div>
       {modelError && <FieldError message={modelError} />}
+
+      <div className="mt-4 flex flex-col gap-1.5">
+        <label htmlFor={apiBaseId} className="text-body text-ink-secondary">
+          Base URL <span className="text-ink-tertiary">(optional)</span>
+        </label>
+        <input
+          id={apiBaseId}
+          type="text"
+          spellCheck="false"
+          placeholder="http://localhost:8080/v1"
+          value={apiBase}
+          onChange={(e) => onApiBaseChange(e.target.value)}
+          aria-invalid={Boolean(baseError)}
+          aria-describedby={`${apiBaseId}-hint`}
+          className={inputClass(Boolean(baseError), "font-mono text-code")}
+        />
+        <p id={`${apiBaseId}-hint`} className="text-caption text-ink-tertiary">
+          Where a local model is served. Empty uses the server environment, then the
+          provider&apos;s own endpoint.
+        </p>
+        {baseError && <FieldError message={baseError} />}
+      </div>
     </div>
   );
 }

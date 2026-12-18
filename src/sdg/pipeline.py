@@ -40,6 +40,7 @@ from .exporters.jsonl import JsonlExporter
 from .generators.llm import (
     FieldGenerationError,
     GenerationFailure,
+    LiteLLMProvider,
     LLMGenerationConfig,
     LLMProvider,
     SemanticGenerator,
@@ -444,7 +445,8 @@ def generate_dataset(
         FileNotFoundError: If ``schema_path`` does not exist.
         SchemaValidationError: If the schema fails to load or validate.
         ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or a
-            ``row_overrides`` entry names an unknown entity or a non-positive count.
+            ``row_overrides`` entry names an unknown entity or a non-positive count. Also if
+            the schema has ``llm`` fields and the default model has no base URL to run on.
     """
     if output_format not in _KNOWN_FORMATS:
         raise ValueError(
@@ -454,6 +456,10 @@ def generate_dataset(
     schema = load_schema(schema_path)
     _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
+    if provider is None and any(_llm_field_order(schema, name) for name in schema.entities):
+        LiteLLMProvider().require_endpoint(
+            provider_config.provider, provider_config.model, provider_config.api_base
+        )
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
     make_exporter = _build_exporter_factory(

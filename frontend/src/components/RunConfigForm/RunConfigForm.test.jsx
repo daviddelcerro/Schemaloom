@@ -46,7 +46,8 @@ describe("RunConfigForm", () => {
     expect(body).toMatchObject({
       schema: SCHEMA_CONTENT,
       rows: { person: 20, email_message: 100 },
-      provider: "ollama",
+      provider: "openai",
+      model: "Qwen/Qwen4-35B-A3B",
       output_format: "jsonl",
       batch_size: 50,
     });
@@ -146,5 +147,38 @@ describe("RunConfigForm", () => {
 
     await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
     expect(createRun.mock.calls[0][0]).not.toHaveProperty("check_plausibility");
+  });
+
+  it("sends the base URL and the reasoning switch only when set", async () => {
+    createRun.mockResolvedValue({ id: "run-8", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText(/base url/i), {
+      target: { value: " http://localhost:8080/v1 " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /advanced/i }));
+    fireEvent.click(screen.getByLabelText(/let the model reason/i));
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0]).toMatchObject({
+      api_base: "http://localhost:8080/v1",
+      reasoning: true,
+    });
+  });
+
+  it("omits the base URL and reasoning by default and blocks a malformed URL", async () => {
+    createRun.mockResolvedValue({ id: "run-9", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+    const input = screen.getByLabelText(/base url/i);
+
+    fireEvent.change(input, { target: { value: "localhost:8080" } });
+    expect(screen.getByRole("button", { name: /start run/i })).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+    await waitFor(() => expect(createRun).toHaveBeenCalledTimes(1));
+    expect(createRun.mock.calls[0][0]).not.toHaveProperty("api_base");
+    expect(createRun.mock.calls[0][0]).not.toHaveProperty("reasoning");
   });
 });

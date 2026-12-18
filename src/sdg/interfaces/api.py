@@ -24,6 +24,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..generators.endpoint import (
+    API_BASE_ENV_VARS,
+    DEFAULT_MODEL,
+    DEFAULT_PROVIDER,
+    is_loopback,
+    resolve_api_base,
+    validate_api_base,
+)
 from ..init_runs import InitRunManager, init_run_to_dict
 from ..runs import RunConfig, RunManager, run_to_dict
 from ..schema.dsl import dsl_catalog
@@ -68,6 +76,9 @@ class CreateRunRequest(BaseModel):
         seed: Structural-generation seed override.
         provider: LLM provider name (from the shared provider enum).
         model: Model name within the provider.
+        api_base: Base URL of the provider's endpoint (see :func:`_checked_api_base` for what
+            a client may name).
+        reasoning: Let the model think before writing each field.
         output_format: Export format.
         output_target: Destination for a publishing format — a Hub repo for ``hf``, a
             SQLAlchemy URL for ``sql``; ``None`` keeps the output local.
@@ -82,12 +93,36 @@ class CreateRunRequest(BaseModel):
     schema_path: Optional[str] = None
     rows: dict[str, int] = Field(default_factory=dict)
     seed: Optional[int] = None
-    provider: Provider = Provider.OLLAMA
-    model: str = "llama3"
+    provider: Provider = Provider(DEFAULT_PROVIDER)
+    model: str = DEFAULT_MODEL
+    api_base: Optional[str] = None
+    reasoning: bool = False
     output_format: OutputFormat = OutputFormat.JSONL
     output_target: Optional[str] = None
     batch_size: int = Field(default=50, gt=0)
     check_plausibility: bool = False
+
+
+def _checked_api_base(provider: Provider, api_base: Optional[str]) -> Optional[str]:
+    """Return a client's ``api_base`` if the server may call it, else raise ``422``.
+
+    The server authenticates with its own environment keys, so calling an arbitrary
+    client-chosen host would hand it those keys. Only this machine, or the URL the operator
+    already configured in the environment, is accepted.
+    """
+    try:
+        cleaned = validate_api_base(api_base)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if cleaned is None or is_loopback(cleaned) or cleaned == resolve_api_base(provider.value):
+        return cleaned
+    raise HTTPException(
+        status_code=422,
+        detail=(
+            "api_base must point at this machine; to use a remote endpoint set "
+            f"{API_BASE_ENV_VARS[0]} in the server environment"
+        ),
+    )
 
 
 class ValidateSchemaRequest(BaseModel):
@@ -215,12 +250,14 @@ class InitSchemaRequest(BaseModel):
         description: The natural-language description to draft a schema for.
         provider: LLM provider name (the shared provider enum).
         model: Model name within the provider.
+        api_base: Base URL of the provider's endpoint, under the same limits as a run's.
         max_attempts: How many drafts the self-correction loop may produce (bounded).
     """
 
     description: str = Field(min_length=1)
-    provider: Provider = Provider.OLLAMA
-    model: str = "llama3"
+    provider: Provider = Provider(DEFAULT_PROVIDER)
+    model: str = DEFAULT_MODEL
+    api_base: Optional[str] = None
     max_attempts: int = Field(default=3, ge=1, le=10)
 
 
@@ -234,6 +271,7 @@ async def create_schema_init(request: InitSchemaRequest) -> dict[str, Any]:
     config = SchemaInitConfig(
         provider=request.provider.value,
         model=request.model,
+        api_base=_checked_api_base(request.provider, request.api_base),
         max_attempts=request.max_attempts,
     )
     run = init_manager.start(request.description, config)
@@ -326,12 +364,15 @@ def _resolve_schema_path(request: CreateRunRequest) -> str:
 @app.post("/runs", status_code=201)
 async def create_run(request: CreateRunRequest) -> dict[str, Any]:
     """Start a run and return its initial state (``201``)."""
+    api_base = _checked_api_base(request.provider, request.api_base)
     schema_path = _resolve_schema_path(request)
     config = RunConfig(
         seed=request.seed,
         row_overrides=request.rows,
         provider=request.provider.value,
         model=request.model,
+        api_base=api_base,
+        reasoning=request.reasoning,
         output_format=request.output_format.value,
         output_target=request.output_target,
         batch_size=request.batch_size,

@@ -4,10 +4,11 @@ This is NOT the CLI (that is a future task under ``sdg.interfaces.cli``); it is 
 hand-run script to exercise :func:`sdg.pipeline.generate_dataset` end to end against
 a real provider and eyeball the output.
 
-Default provider is **Ollama**, which runs locally and needs no API key — start it
-first (e.g. ``ollama serve`` with a model pulled: ``ollama pull llama3``). Swapping
-to a hosted provider is a one-line change to ``PROVIDER_CONFIG`` below (set
-``provider``/``model`` to e.g. ``"openai"``/``"gpt-4o-mini"``, ``"anthropic"``/
+The default is Qwen4-35B-A3B on a self-hosted OpenAI-compatible server: set
+``OPENAI_BASE_URL`` to its URL and ``OPENAI_API_KEY`` to its key (any non-empty value if
+it checks none). Swapping is a one-line change to ``PROVIDER_CONFIG`` below (set
+``provider``/``model`` to e.g. ``"ollama"``/``"llama3"`` for a local Ollama, which needs no
+key, ``"openai"``/``"gpt-4o-mini"``, ``"anthropic"``/
 ``"claude-5-sonnet-latest"``, or ``"gemini"``/``"gemini-3.5-flash-lite"``); the key is
 read by litellm from its standard environment variable and never handled here.
 
@@ -21,13 +22,14 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from sdg.generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER
 from sdg.generators.llm import LLMGenerationConfig
 from sdg.pipeline import generate_dataset
 
-# One-line provider swap: change provider/model here. Ollama needs no API key.
+# One-line provider swap: change provider/model here.
 PROVIDER_CONFIG = LLMGenerationConfig(
-    provider="ollama",
-    model="qwen3:8b",
+    provider=DEFAULT_PROVIDER,
+    model=DEFAULT_MODEL,
     temperature=0.7,
     max_concurrency=4,
 )

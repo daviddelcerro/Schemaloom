@@ -144,7 +144,7 @@ export async function getSchemaTemplates() {
  * There is deliberately no API-key field: credentials come from the server environment.
  * A 422 (empty description, out-of-range attempts) rejects with the backend's message.
  *
- * @param {{description: string, provider?: string, model?: string, max_attempts?: number}} body
+ * @param {{description: string, provider?: string, model?: string, api_base?: string, max_attempts?: number}} body
  * @returns {Promise<SchemaInitRun>} The created init run (status "pending"/"running").
  */
 export async function createSchemaInit(body) {
@@ -236,7 +236,11 @@ export async function createRun(config) {
     body: JSON.stringify(config),
   });
   if (!response.ok) {
-    throw new Error(`Failed to start run (${response.status})`);
+    // A rejected setting (e.g. a base URL the server won't call) explains itself in detail.
+    const { detail } = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof detail === "string" ? detail : `Failed to start run (${response.status})`,
+    );
   }
   return response.json();
 }

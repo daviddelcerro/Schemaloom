@@ -158,7 +158,7 @@ def test_create_init_run_returns_201_with_initial_state(monkeypatch: pytest.Monk
     assert body["id"]
     assert body["status"] in {"pending", "running", "completed"}
     assert body["description"] == "emails between colleagues"
-    assert body["config"]["provider"] == "ollama"
+    assert body["config"]["provider"] == "openai"
     assert body["config"]["max_attempts"] == 3
     # No API key is ever accepted or echoed back.
     assert "key" not in json.dumps(body).lower()
