@@ -58,6 +58,16 @@ sdg = "sdg.interfaces.cli:app"
 # with no extra include rule. Keep it that way: ``sdg.schema.templates`` reads them at runtime.
 packages = ["src/sdg"]
 
+[tool.hatch.build.targets.sdist]
+# Hatchling reads ``.gitignore`` but not ``.git/info/exclude`` or nested ignore files, so
+# local-only files and installed packages would otherwise be published with the source.
+exclude = [
+    "/.claude",
+    "/CLAUDE.md",
+    "/docs",
+    "/frontend/node_modules",
+]
+
 [tool.ruff]
 line-length = 100
 
