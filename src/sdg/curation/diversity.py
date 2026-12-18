@@ -27,7 +27,14 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
-from .dedup import EmbeddingModel, _normalize, default_embedding_model
+from .dedup import (
+    METHOD_LEXICAL,
+    EmbeddingModel,
+    _normalize,
+    default_embedding_model,
+    similarity_method,
+)
+from .lexical import LEXICAL_DIVERSITY_THRESHOLD
 
 _DEFAULT_MODEL_NAME = "all-MiniLM-L6-v2"
 _DEFAULT_THRESHOLD = 0.85
@@ -91,6 +98,7 @@ class DiversityAnalyzer:
 
     Attributes:
         threshold: Mean pairwise similarity above which a batch is flagged.
+        similarity_method: ``"embeddings"``, or ``"lexical"`` on the degraded fallback.
     """
 
     def __init__(
@@ -98,7 +106,7 @@ class DiversityAnalyzer:
         *,
         model: Optional[EmbeddingModel] = None,
         model_name: str = _DEFAULT_MODEL_NAME,
-        threshold: float = _DEFAULT_THRESHOLD,
+        threshold: Optional[float] = None,
         phrase_length: int = _DEFAULT_PHRASE_LENGTH,
         repetition_ratio: float = _DEFAULT_REPETITION_RATIO,
     ) -> None:
@@ -107,7 +115,8 @@ class DiversityAnalyzer:
         Args:
             model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
             model_name: Identifier for the default model (ignored when ``model`` is given).
-            threshold: Mean pairwise similarity in ``[0.0, 1.0]`` above which a batch is flagged.
+            threshold: Mean pairwise similarity in ``[0.0, 1.0]`` above which a batch is flagged;
+                ``None`` uses the default calibrated for the model in use.
             phrase_length: Words per n-gram compared across values. Must be at least two:
                 single words repeat for grammatical reasons and say nothing.
             repetition_ratio: Fraction of a batch that must share a phrase before it is
@@ -117,13 +126,18 @@ class DiversityAnalyzer:
             ValueError: If ``threshold`` or ``repetition_ratio`` is outside ``[0.0, 1.0]``,
                 or ``phrase_length`` is below two.
         """
+        model = model if model is not None else default_embedding_model(model_name)
+        self.similarity_method = similarity_method(model)
+        if threshold is None:
+            lexical = self.similarity_method == METHOD_LEXICAL
+            threshold = LEXICAL_DIVERSITY_THRESHOLD if lexical else _DEFAULT_THRESHOLD
         if not 0.0 <= threshold <= 1.0:
             raise ValueError(f"threshold must be in [0.0, 1.0] (got {threshold})")
         if not 0.0 <= repetition_ratio <= 1.0:
             raise ValueError(f"repetition_ratio must be in [0.0, 1.0] (got {repetition_ratio})")
         if phrase_length < 2:
             raise ValueError(f"phrase_length must be at least 2 (got {phrase_length})")
-        self._model = model if model is not None else default_embedding_model(model_name)
+        self._model = model
         self.threshold = threshold
         self.phrase_length = phrase_length
         self.repetition_ratio = repetition_ratio

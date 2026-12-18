@@ -45,6 +45,8 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
   const [curatedRows, setCuratedRows] = useState([]);
   const [curatedSeen, setCuratedSeen] = useState(0);
   const [summary, setSummary] = useState(null);
+  // Set when the server lacks the embeddings extra and curation runs on its lexical fallback.
+  const [degraded, setDegraded] = useState(false);
   const [error, setError] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [cancelling, setCancelling] = useState(false);
@@ -166,6 +168,8 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
               };
         setCuratedRows((prev) => [record, ...prev].slice(0, MAX_CURATED_ROWS));
         setCuratedSeen((n) => n + 1);
+      } else if (type === "curation_degraded") {
+        setDegraded(true);
       } else if (type === "run_completed") {
         setStatus(payload.status);
         setSummary(payload.summary ?? null);
@@ -275,6 +279,17 @@ export default function RunProgress({ runId, entityOrder, onReset }) {
       {streamDropped && !isTerminal && (
         <div className="rounded-md border-l-[3px] border-warning bg-warning-muted px-3 py-2 text-caption text-ink-secondary">
           Live updates dropped. Showing the last polled state; reload to resume streaming.
+        </div>
+      )}
+
+      {(degraded || summary?.similarity_method === "lexical") && (
+        <div
+          role="note"
+          className="rounded-md border-l-[3px] border-warning bg-warning-muted px-3 py-2 text-caption text-ink-secondary"
+        >
+          Degraded curation: the server has no embedding model, so duplicates and diversity are
+          judged by wording, not meaning. Paraphrases go unnoticed. Install the{" "}
+          <span className="font-mono">embeddings</span> extra on the server to fix it.
         </div>
       )}
 

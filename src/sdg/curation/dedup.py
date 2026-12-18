@@ -1,9 +1,10 @@
-"""Embedding-based semantic de-duplication of generated ``llm`` field values.
+"""Similarity-based de-duplication of generated ``llm`` field values.
 
 Catches near-identical free text that exact matching misses, via cosine similarity.
 Similarity is compared only within the same ``(entity, field)`` (unrelated fields must
 not cross-suppress). The embedding model is injected (default: ``sentence-transformers``
-``all-MiniLM-L6-v2``; tests use a stub).
+``all-MiniLM-L6-v2``, or :mod:`sdg.curation.lexical` when the ``embeddings`` extra is not
+installed; tests use a stub).
 
 Each new value is compared against every prior accepted value for its ``(entity, field)``
 — an O(n) scan, fine for the target sizes; a very large run would want an ANN index
@@ -12,14 +13,21 @@ behind this interface.
 
 from __future__ import annotations
 
+import importlib.util
 import unicodedata
 from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 import numpy as np
 
+from .lexical import LEXICAL_DEDUP_THRESHOLD, LexicalModel
+
 _DEFAULT_MODEL_NAME = "all-MiniLM-L6-v2"
 _DEFAULT_THRESHOLD = 0.92
+
+# How similarity was measured; reported so a run on the fallback never passes for a full one.
+METHOD_EMBEDDINGS = "embeddings"
+METHOD_LEXICAL = "lexical"
 # Guards against dividing by zero when normalising a degenerate (all-zero) vector.
 _NORM_EPSILON = 1e-12
 
@@ -66,15 +74,26 @@ class _LazySentenceTransformer:
 
 
 def default_embedding_model(model_name: str = _DEFAULT_MODEL_NAME) -> EmbeddingModel:
-    """Return the default lazily-loaded ``sentence-transformers`` embedding model.
+    """Return the best similarity model this installation can run.
 
     Args:
         model_name: The ``sentence-transformers`` model identifier to load.
 
     Returns:
-        An :class:`EmbeddingModel` that loads the underlying weights on first encode.
+        An :class:`EmbeddingModel` that loads the underlying weights on first encode, or a
+        :class:`~sdg.curation.lexical.LexicalModel` when ``sentence-transformers`` is not
+        installed. An installed but broken package still raises on first encode: that is a
+        fault to fix, not a choice to fall back from.
     """
+    # find_spec looks the package up without importing it (and torch with it).
+    if importlib.util.find_spec("sentence_transformers") is None:
+        return LexicalModel()
     return _LazySentenceTransformer(model_name)
+
+
+def similarity_method(model: EmbeddingModel) -> str:
+    """Return :data:`METHOD_LEXICAL` for the fallback model, else :data:`METHOD_EMBEDDINGS`."""
+    return METHOD_LEXICAL if isinstance(model, LexicalModel) else METHOD_EMBEDDINGS
 
 
 def _embed_one(model: EmbeddingModel, text: str) -> np.ndarray:
@@ -130,6 +149,7 @@ class SemanticDeduplicator:
 
     Attributes:
         threshold: Cosine similarity strictly above which a value is a duplicate.
+        similarity_method: ``"embeddings"``, or ``"lexical"`` on the degraded fallback.
     """
 
     def __init__(
@@ -137,7 +157,7 @@ class SemanticDeduplicator:
         *,
         model: Optional[EmbeddingModel] = None,
         model_name: str = _DEFAULT_MODEL_NAME,
-        threshold: float = _DEFAULT_THRESHOLD,
+        threshold: Optional[float] = None,
         short_max_words: int = _DEFAULT_SHORT_MAX_WORDS,
         opening_chars: int = _DEFAULT_OPENING_CHARS,
         opening_min: int = _DEFAULT_OPENING_MIN,
@@ -148,7 +168,8 @@ class SemanticDeduplicator:
         Args:
             model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
             model_name: Identifier for the default model (ignored when ``model`` is given).
-            threshold: Cosine similarity in ``[0.0, 1.0]`` above which a value is a duplicate.
+            threshold: Cosine similarity in ``[0.0, 1.0]`` above which a value is a duplicate;
+                ``None`` uses the default calibrated for the model in use.
             short_max_words: Values with at most this many words get the opening rule; longer
                 prose is left to cosine and the phrase detector.
             opening_chars: How many leading characters make up the opening compared.
@@ -160,11 +181,16 @@ class SemanticDeduplicator:
         Raises:
             ValueError: If ``threshold`` or ``opening_share`` is outside ``[0.0, 1.0]``.
         """
+        model = model if model is not None else default_embedding_model(model_name)
+        self.similarity_method = similarity_method(model)
+        if threshold is None:
+            lexical = self.similarity_method == METHOD_LEXICAL
+            threshold = LEXICAL_DEDUP_THRESHOLD if lexical else _DEFAULT_THRESHOLD
         if not 0.0 <= threshold <= 1.0:
             raise ValueError(f"threshold must be in [0.0, 1.0] (got {threshold})")
         if not 0.0 <= opening_share <= 1.0:
             raise ValueError(f"opening_share must be in [0.0, 1.0] (got {opening_share})")
-        self._model = model if model is not None else default_embedding_model(model_name)
+        self._model = model
         self.threshold = threshold
         self.short_max_words = short_max_words
         self.opening_chars = opening_chars

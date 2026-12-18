@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 import yaml
 
 from sdg.curation.consistency import ConsistencyChecker, ConsistencyResult
@@ -23,7 +24,12 @@ from sdg.curation.diversity import DiversityAnalyzer
 from sdg.generators import llm as llm_module
 from sdg.generators.llm import LLMGenerationConfig
 from sdg.generators.structural import StructuralGenerator
-from sdg.pipeline import generate_dataset
+from sdg.pipeline import (
+    EVENT_CURATION_DEGRADED,
+    GenerationSummary,
+    ProgressEvent,
+    generate_dataset,
+)
 from sdg.schema.loader import load_schema
 
 _SEED = 7
@@ -669,3 +675,81 @@ def test_a_condition_that_matches_no_row_is_named_not_left_as_a_zero(
     assert "no row met the condition" in summary.format_summary()
     # A field that does apply to some rows is not swept up in the warning.
     assert "description" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# With and without the embeddings extra
+# ---------------------------------------------------------------------------
+
+
+def _run_with_default_curation(
+    tmp_path: Path, provider: Any, schema_path: Path | None = None
+) -> tuple[GenerationSummary, list[ProgressEvent]]:
+    """Run with the curation components the installation picks, recording progress events."""
+    events: list[ProgressEvent] = []
+    summary = generate_dataset(
+        schema_path or _write_schema(tmp_path),
+        tmp_path / "out",
+        provider_config=_config(),
+        provider=provider,
+        progress=events.append,
+    )
+    return summary, events
+
+
+def test_without_the_extra_a_run_works_and_says_it_is_degraded(
+    tmp_path: Path, without_embeddings: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="sdg.pipeline"):
+        summary, events = _run_with_default_curation(tmp_path, EchoProvider())
+
+    assert summary.rows_per_entity == {"user": 5, "post": 8}
+    assert summary.similarity_method == "lexical"
+    assert "WARNING: degraded curation" in summary.format_summary()
+    assert "synthetic-data-generator[embeddings]" in summary.format_summary()
+    assert "degraded curation" in caplog.text
+    # First event of the run, so a client knows before it sees any row.
+    assert events[0].event_type == EVENT_CURATION_DEGRADED
+    assert events[0].payload["similarity_method"] == "lexical"
+    assert events[0].payload["gates"] == ["dedup", "diversity"]
+
+
+def test_without_the_extra_repeated_text_is_still_discarded(
+    tmp_path: Path, without_embeddings: None
+) -> None:
+    class RepeatingProvider:
+        """Names the author, as consistency asks, in otherwise identical long text."""
+
+        async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+            author = prompt.rsplit("posted by ", 1)[1].rstrip(".")
+            return f"{author} wrote in to say that {'the delivery was late and ' * 8}nobody called."
+
+    summary, _ = _run_with_default_curation(tmp_path, RepeatingProvider())
+
+    assert summary.rows_per_entity["post"] == 1
+    assert summary.discards_by_check() == {"dedup": 7}
+
+
+def test_with_the_extra_nothing_is_reported_as_degraded(
+    tmp_path: Path, with_embeddings: list[str]
+) -> None:
+    summary, events = _run_with_default_curation(tmp_path, EchoProvider())
+
+    assert summary.rows_per_entity == {"user": 5, "post": 8}
+    assert summary.similarity_method == "embeddings"
+    assert "degraded" not in summary.format_summary()
+    assert all(event.event_type != EVENT_CURATION_DEGRADED for event in events)
+
+
+def test_a_structural_schema_is_never_degraded(tmp_path: Path, without_embeddings: None) -> None:
+    """Nothing is compared without llm fields, so a warning would be noise."""
+    schema = copy.deepcopy(_SCHEMA)
+    del schema["entities"]["post"]
+    path = tmp_path / "structural.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+
+    summary, events = _run_with_default_curation(tmp_path, EchoProvider(), path)
+
+    assert summary.similarity_method is None
+    assert "degraded" not in summary.format_summary()
+    assert all(event.event_type != EVENT_CURATION_DEGRADED for event in events)

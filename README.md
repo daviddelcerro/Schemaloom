@@ -9,7 +9,7 @@ clean, diverse, curated dataset.
   always receives the row's structured fields as context. Runs on a self-hosted
   open-weights model by default (any OpenAI-compatible server, or Ollama), or on OpenAI,
   Anthropic, and Gemini via configuration.
-- **Curation**: semantic de-duplication, schema-compliance validation,
+- **Curation**: near-duplicate removal, schema-compliance validation,
   context-consistency checks, and diversity metrics — rejected rows are
   regenerated, never silently dropped.
 - **Schema drafting**: describe a dataset in plain language and get a valid schema
@@ -30,6 +30,25 @@ From a source checkout:
 ```bash
 pip install -e .
 ```
+
+The core install is light. Extras add what not everyone needs:
+
+| Extra | Adds |
+|---|---|
+| `embeddings` | Semantic de-duplication and diversity metrics (`sentence-transformers`, which brings in PyTorch). Recommended for any schema with `llm` fields. |
+| `parquet` | Parquet export. |
+| `hf` | Hugging Face Datasets export and Hub upload. |
+| `dev` | Everything above plus the test, lint and build tools. |
+
+```bash
+pip install -e ".[embeddings]"
+```
+
+Without `embeddings`, de-duplication and diversity still run, but compare wording (character
+n-grams) instead of meaning: a copy with a few words changed is caught, a paraphrase is not.
+A run in that degraded mode says so in its log, its summary, its event stream
+(`curation_degraded`) and the web UI. With the extra, the first run downloads a small
+embedding model.
 
 ## Quickstart
 
@@ -167,7 +186,8 @@ Endpoints:
   optional `output_target`, `api_base` and `reasoning`); returns the run id.
 - `GET /runs` — list runs.
 - `GET /runs/{id}` — current run state and summary.
-- `GET /runs/{id}/events` — Server-Sent Events stream of progress (batch/row/status).
+- `GET /runs/{id}/events` — Server-Sent Events stream of progress (batch/row/status, and
+  `curation_degraded` when the `embeddings` extra is missing).
 - `POST /runs/{id}/cancel` — gracefully cancel a run, keeping partial results.
 - `GET /runs/{id}/files` — the exported files (name, entity, size), available mid-run since
   exporters flush per batch.

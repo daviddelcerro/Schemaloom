@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional, Sequence, Union
 from ._events import ProgressEmitter, ProgressEvent
 from ._events import noop_emitter as _noop_emitter
 from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
-from .curation.dedup import EmbeddingModel, SemanticDeduplicator
+from .curation.dedup import METHOD_LEXICAL, EmbeddingModel, SemanticDeduplicator
 from .curation.diversity import DiversityAnalyzer, DiversityMetrics
 from .curation.plausibility import (
     LLMPlausibilityChecker,
@@ -139,6 +139,13 @@ _CHECK_CONSISTENCY = "consistency"
 EVENT_BATCH_PROGRESS = "batch_progress"
 EVENT_ROW_CURATED = "row_curated"
 EVENT_ROW_GENERATED = "row_generated"
+EVENT_CURATION_DEGRADED = "curation_degraded"
+
+_DEGRADED_MESSAGE = (
+    "degraded curation: the 'embeddings' extra is not installed, so dedup and diversity "
+    "compare wording, not meaning, and paraphrases go unnoticed; install it with "
+    "`pip install synthetic-data-generator[embeddings]`"
+)
 
 # A cancellation probe, checked between batches. The default never cancels.
 CancelCheck = Callable[[], bool]
@@ -196,6 +203,9 @@ class GenerationSummary:
             for it.
         skipped_by_condition: Rows where a ``when`` condition left an ``llm`` field unset,
             as ``{entity: {field: count}}``. Each one is an LLM call not made.
+        similarity_method: How dedup and diversity compared texts: ``"embeddings"``, or
+            ``"lexical"`` on the degraded fallback. ``None`` when the schema has no ``llm``
+            fields, so nothing was compared.
         consistency_first_attempt_evaluated: ``llm`` field values that reached the
             consistency gate on their first attempt (the failure-rate denominator).
         consistency_first_attempt_failures: How many of those failed consistency.
@@ -209,6 +219,7 @@ class GenerationSummary:
     diversity: list[DiversityMetrics] = field(default_factory=list)
     plausibility: list[PlausibilityFinding] = field(default_factory=list)
     skipped_by_condition: dict[str, dict[str, int]] = field(default_factory=dict)
+    similarity_method: Optional[str] = None
     consistency_first_attempt_evaluated: int = 0
     consistency_first_attempt_failures: int = 0
 
@@ -293,6 +304,8 @@ class GenerationSummary:
             if by_check:
                 breakdown = ", ".join(f"{gate}={n}" for gate, n in sorted(by_check.items()))
                 lines.append(f"      discarded {sum(by_check.values())} ({breakdown})")
+        if self.similarity_method == METHOD_LEXICAL:
+            lines.append(f"  WARNING: {_DEGRADED_MESSAGE}")
         if self.failures:
             lines.append(f"  generation failures (providers exhausted): {self.failure_count}")
         rate = self.consistency_first_attempt_failure_rate
@@ -456,7 +469,8 @@ def generate_dataset(
     schema = load_schema(schema_path)
     _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
-    if provider is None and any(_llm_field_order(schema, name) for name in schema.entities):
+    has_llm_fields = any(_llm_field_order(schema, name) for name in schema.entities)
+    if provider is None and has_llm_fields:
         LiteLLMProvider().require_endpoint(
             provider_config.provider, provider_config.model, provider_config.api_base
         )
@@ -488,6 +502,23 @@ def generate_dataset(
             provider_config, provider, schema_name=schema.name
         )
     max_retries = provider_config.max_retries
+
+    similarity_method: Optional[str] = None
+    if has_llm_fields:
+        methods = {deduplicator.similarity_method, diversity_analyzer.similarity_method}
+        similarity_method = METHOD_LEXICAL if METHOD_LEXICAL in methods else methods.pop()
+        if similarity_method == METHOD_LEXICAL:
+            _logger.warning(_DEGRADED_MESSAGE)
+            progress(
+                ProgressEvent(
+                    EVENT_CURATION_DEGRADED,
+                    {
+                        "similarity_method": similarity_method,
+                        "gates": ["dedup", "diversity"],
+                        "message": _DEGRADED_MESSAGE,
+                    },
+                )
+            )
 
     rows_requested = {name: entity.count for name, entity in schema.entities.items()}
     rows_per_entity: dict[str, int] = {name: 0 for name in schema.entities}
@@ -588,6 +619,7 @@ def generate_dataset(
         diversity=diversity,
         plausibility=plausibility,
         skipped_by_condition=_skipped_by_entity(semantic_gen.skipped),
+        similarity_method=similarity_method,
         consistency_first_attempt_evaluated=stats.consistency_first_attempt_evaluated,
         consistency_first_attempt_failures=stats.consistency_first_attempt_failures,
     )

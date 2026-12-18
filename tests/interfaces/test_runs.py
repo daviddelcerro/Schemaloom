@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from sdg.pipeline import (
     EVENT_BATCH_PROGRESS,
+    EVENT_CURATION_DEGRADED,
     EVENT_ROW_CURATED,
     GenerationSummary,
     ProgressEvent,
@@ -288,3 +289,38 @@ def test_list_and_get_track_runs(tmp_path: Path) -> None:
     assert ids == {run_a.id, run_b.id}
     assert manager.get(run_a.id) is run_a
     assert manager.get("missing") is None
+
+
+# ---------------------------------------------------------------------------
+# degraded-curation notice
+# ---------------------------------------------------------------------------
+
+
+def test_a_late_subscriber_still_learns_the_run_is_degraded(tmp_path: Path) -> None:
+    """The notice is emitted before any client can subscribe, so it has to be replayed."""
+    release = threading.Event()
+    fake = _FakePipeline(batches=1, block=release)
+
+    def degraded_pipeline(*args: Any, progress: Any, **kwargs: Any) -> GenerationSummary:
+        progress(ProgressEvent(EVENT_CURATION_DEGRADED, {"similarity_method": "lexical"}))
+        summary = fake(*args, progress=progress, **kwargs)
+        summary.similarity_method = "lexical"
+        return summary
+
+    async def scenario() -> list[Any]:
+        manager = RunManager(pipeline_runner=degraded_pipeline, output_root=tmp_path)
+        run = manager.start("schema.yaml", RunConfig())
+        await _wait_until(lambda: fake.delivered > 0)
+        await asyncio.sleep(0.05)  # let the already published events reach the (empty) bus
+        events = []
+        async for event in manager.subscribe(run.id):
+            events.append(event)
+            release.set()
+        return events
+
+    events = asyncio.run(scenario())
+
+    kinds = [event.event_type for event in events]
+    assert kinds[0] is RunEventType.CURATION_DEGRADED
+    assert kinds.count(RunEventType.CURATION_DEGRADED) == 1
+    assert events[-1].payload["summary"]["similarity_method"] == "lexical"

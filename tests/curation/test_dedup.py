@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 
 from sdg.curation.dedup import SemanticDeduplicator
+from sdg.curation.lexical import LEXICAL_DEDUP_THRESHOLD
 
 
 class DictEmbeddingModel:
@@ -237,3 +243,50 @@ def test_opening_share_outside_the_unit_interval_is_rejected() -> None:
 
     with pytest.raises(ValueError, match="opening_share"):
         _lexical(opening_share=1.5)
+
+
+# ---------------------------------------------------------------------------
+# Model selection: with and without the embeddings extra
+# ---------------------------------------------------------------------------
+
+_NOTICE = (
+    "The invoice for the March maintenance visit is still unpaid, so the account team has "
+    "paused new work orders until the payment arrives and the balance is settled."
+)
+
+
+def test_without_the_extra_dedup_falls_back_to_wording(without_embeddings: None) -> None:
+    dedup = SemanticDeduplicator()
+    dedup.register("ticket", "body", dedup.check("ticket", "body", _NOTICE).embedding, _NOTICE)
+
+    assert dedup.similarity_method == "lexical"
+    assert dedup.threshold == LEXICAL_DEDUP_THRESHOLD
+    assert dedup.check("ticket", "body", _NOTICE.replace("March", "April")).is_duplicate
+    assert not dedup.check(
+        "ticket", "body", "The printer on the second floor jams whenever it prints on both sides."
+    ).is_duplicate
+
+
+def test_with_the_extra_dedup_uses_the_embedding_model(with_embeddings: list[str]) -> None:
+    dedup = SemanticDeduplicator()
+
+    assert dedup.similarity_method == "embeddings"
+    assert dedup.threshold == 0.92
+    assert with_embeddings == []  # loading the weights waits for the first value
+    dedup.check("ticket", "body", _NOTICE)
+    assert with_embeddings == ["all-MiniLM-L6-v2"]
+
+
+def test_an_explicit_threshold_wins_on_the_fallback(without_embeddings: None) -> None:
+    assert SemanticDeduplicator(threshold=0.5).threshold == 0.5
+
+
+def test_importing_the_package_never_imports_the_embedding_library() -> None:
+    """Deferred import: start-up must not pay for torch, nor fail without it."""
+    code = (
+        "import sys, sdg, sdg.interfaces.api; "
+        "sys.exit(any(name in sys.modules for name in ('sentence_transformers', 'torch')))"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+
+    assert subprocess.run([sys.executable, "-c", code], env=env, check=False).returncode == 0

@@ -68,6 +68,28 @@ describe("RunProgress", () => {
     expect(screen.getByText("-2")).toBeInTheDocument();
   });
 
+  it("warns when curation runs without embeddings, live and from a finished run", async () => {
+    getRun.mockResolvedValue(RUNNING_RUN);
+    const stream = wireStream();
+    const { unmount } = render(
+      <RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />,
+    );
+    await waitFor(() => expect(stream.hasHandler()).toBe(true));
+    expect(screen.queryByText(/degraded curation/i)).toBeNull();
+
+    stream.emit({ event_type: "curation_degraded", payload: { similarity_method: "lexical" } });
+    expect(screen.getByText(/degraded curation/i)).toBeInTheDocument();
+    unmount();
+
+    getRun.mockResolvedValue({
+      ...RUNNING_RUN,
+      status: "completed",
+      summary: { similarity_method: "lexical", rows_requested: {}, rows_delivered: {} },
+    });
+    render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
+    expect(await screen.findByText(/degraded curation/i)).toBeInTheDocument();
+  });
+
   it("advances the bar per row during generation, then curation", async () => {
     getRun.mockResolvedValue(RUNNING_RUN);
     const stream = wireStream();

@@ -20,11 +20,15 @@ dependencies = [
     "uvicorn",
     "pandas",
     "sqlalchemy",
-    "sentence-transformers",
     "pyyaml",
 ]
 
 [project.optional-dependencies]
+# Semantic dedup and diversity. Pulls in torch, by far the largest part of an install; without
+# it curation falls back to lexical similarity and says so.
+embeddings = [
+    "sentence-transformers",
+]
 # Typed exporters behind extras to keep the core install light (datasets is heavy).
 parquet = [
     "pyarrow",
@@ -39,6 +43,7 @@ dev = [
     "black",
     "build",
     "httpx",
+    "sentence-transformers",
     "pyarrow",
     "datasets",
     "huggingface_hub",

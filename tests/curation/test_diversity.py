@@ -153,3 +153,30 @@ def test_invalid_phrase_settings_are_rejected() -> None:
         except ValueError:
             continue
         raise AssertionError(f"{kwargs} should have been rejected")
+
+
+# ---------------------------------------------------------------------------
+# Model selection: with and without the embeddings extra
+# ---------------------------------------------------------------------------
+
+
+def test_without_the_extra_diversity_is_judged_by_wording(without_embeddings: None) -> None:
+    analyzer = DiversityAnalyzer()
+    same = "The parcel reached the customer two days late because of heavy snow on route {}."
+    varied = [
+        "The parcel arrived two days late after heavy snow closed the mountain road.",
+        "Please reset my password, the recovery link has expired again.",
+        "Our finance team needs a corrected invoice before Friday.",
+    ]
+
+    assert analyzer.similarity_method == "lexical"
+    assert analyzer.analyze("t", "body", [same.format(n) for n in (4, 7, 9)]).low_diversity
+    assert not analyzer.analyze("t", "body", varied).low_diversity
+
+
+def test_with_the_extra_diversity_uses_the_embedding_model(with_embeddings: list[str]) -> None:
+    analyzer = DiversityAnalyzer()
+
+    assert analyzer.similarity_method == "embeddings"
+    assert analyzer.threshold == 0.85
+    assert analyzer.analyze("t", "body", ["one", "two"]).mean_similarity == 0.0

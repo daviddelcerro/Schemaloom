@@ -88,6 +88,7 @@ class RunEventType(str, Enum):
     BATCH_PROGRESS = "batch_progress"
     ROW_GENERATED = "row_generated"
     ROW_CURATED = "row_curated"
+    CURATION_DEGRADED = "curation_degraded"
     RUN_COMPLETED = "run_completed"
 
 
@@ -176,6 +177,8 @@ class RunManager:
         self._buses: dict[str, EventBus[RunEvent]] = {}
         self._cancels: dict[str, threading.Event] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # Published once, at the very start of a run, so replayed to whoever subscribes later.
+        self._notices: dict[str, list[RunEvent]] = {}
 
     # -- registry ---------------------------------------------------------
 
@@ -213,6 +216,7 @@ class RunManager:
         self._runs[run_id] = run
         self._buses[run_id] = EventBus(loop)
         self._cancels[run_id] = threading.Event()
+        self._notices[run_id] = []
         self._tasks[run_id] = loop.create_task(self._execute(run))
         return run
 
@@ -241,7 +245,8 @@ class RunManager:
         Each call gets its own queue, so concurrent subscribers receive the full stream
         independently. Ends after the terminal :data:`RunEventType.RUN_COMPLETED`; an
         already-terminal run yields a single synthetic one so a late subscriber still learns
-        the outcome.
+        the outcome. The one exception to "from the point of subscription" is a
+        :data:`RunEventType.CURATION_DEGRADED` notice, replayed first if already published.
 
         Args:
             run_id: The run to observe.
@@ -258,12 +263,16 @@ class RunManager:
             return
 
         queue = bus.subscribe()
+        # Copied with no await since subscribing, so a notice is replayed or queued, never both.
+        notices = list(self._notices[run_id])
         try:
             # Register the queue before checking terminality, closing the finish-between race;
             # if already terminal we may have missed the real event, so emit a synthetic one.
             if run.status.is_terminal:
                 yield self._completed_event(run)
                 return
+            for notice in notices:
+                yield notice
             while True:
                 event = await queue.get()
                 yield event
@@ -278,6 +287,7 @@ class RunManager:
         """Run the pipeline in a worker thread, publishing lifecycle + progress events."""
         bus = self._buses[run.id]
         cancel_event = self._cancels[run.id]
+        loop = asyncio.get_running_loop()
         run.output_dir = self._output_root / run.id
         run.status = RunStatus.RUNNING
         run.started_at = _now()
@@ -285,7 +295,11 @@ class RunManager:
 
         def emit(event: ProgressEvent) -> None:
             # Called from the pipeline's worker thread; bridge onto the queues' loop.
-            bus.publish_threadsafe(RunEvent(RunEventType(event.event_type), _now(), event.payload))
+            run_event = RunEvent(RunEventType(event.event_type), _now(), event.payload)
+            if run_event.event_type is RunEventType.CURATION_DEGRADED:
+                loop.call_soon_threadsafe(self._publish_notice, run.id, run_event)
+            else:
+                bus.publish_threadsafe(run_event)
 
         try:
             summary = await asyncio.to_thread(
@@ -305,6 +319,11 @@ class RunManager:
             run.finished_at = _now()
             bus.publish(self._status_event(run))
             bus.publish(self._completed_event(run))
+
+    def _publish_notice(self, run_id: str, event: RunEvent) -> None:
+        """Retain a notice for replay and deliver it to every current subscriber."""
+        self._notices[run_id].append(event)
+        self._buses[run_id].publish(event)
 
     # -- event construction ----------------------------------------------
 
@@ -351,6 +370,7 @@ def summary_to_dict(summary: Optional[GenerationSummary]) -> Optional[dict[str, 
         "discard_count": summary.discard_count,
         "discards_by_check": summary.discards_by_check(),
         "skipped_by_condition": summary.skipped_by_condition,
+        "similarity_method": summary.similarity_method,
         "plausibility": [
             {
                 "entity": finding.entity,
