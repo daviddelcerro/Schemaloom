@@ -275,8 +275,12 @@ class StructuralGenerator:
             for fname, field in entity.fields.items():
                 if isinstance(field, DerivedRule) and fname not in _DERIVATIONS:
                     raise UnknownDerivationError(
-                        f"Entity {ename!r}, field {fname!r}: no derivation registered "
-                        f"for {fname!r}; register one with register_derivation({fname!r}, ...)"
+                        f"Entity {ename!r}, field {fname!r}: no derivation is registered "
+                        f"under the field name {fname!r} (registered: "
+                        f"{', '.join(sorted(_DERIVATIONS))}). Either use another rule for "
+                        f"this field, or generate from Python after calling "
+                        f"sdg.generators.register_derivation({fname!r}, fn); the CLI and "
+                        f"the web UI cannot load custom derivations"
                     )
 
     def _validate_constraints(self) -> None:

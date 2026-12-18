@@ -461,8 +461,14 @@ def test_unknown_derivation_fails_at_construction():
             }
         },
     }
-    with pytest.raises(UnknownDerivationError):
+    with pytest.raises(UnknownDerivationError) as excinfo:
         _gen(schema)
+
+    # The reader needs the culprit, what would work instead, and how to add their own.
+    message = str(excinfo.value)
+    assert "'person'" in message and "'unregistered_kind'" in message
+    assert "registered: email" in message
+    assert "sdg.generators.register_derivation('unregistered_kind', fn)" in message
 
 
 def test_schema_locale_applies_to_every_faker_field():

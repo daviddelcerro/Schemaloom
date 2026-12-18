@@ -256,7 +256,7 @@ status:   {generation_type: rule, rule: categorical,
 created:  {generation_type: rule, rule: datetime_distribution,
            start: 2024-01-01T00:00:00, end: 2024-12-31T23:59:59,
            weekday_bias: [1, 1, 1, 1, 1, 0.4, 0.2], hours_peak: [9, 10, 14, 15]}
-total:    {generation_type: rule, rule: derived, from: [price, quantity]}
+email:    {generation_type: rule, rule: derived, from: [full_name]}
 ```
 
 - `normal` takes `mean` and `std` (`std` > 0). It has **no** `min`/`max` — to bound a
@@ -270,8 +270,47 @@ total:    {generation_type: rule, rule: derived, from: [price, quantity]}
   to 1.0.
 - `datetime_distribution` needs `start` before `end`. `weekday_bias` is exactly seven
   non-negative values (Monday first); `hours_peak` are hours in 0–23.
-- `derived` declares only the dependency (`from`), so generation order can be resolved;
-  the value itself is computed by the generator.
+- `derived` computes the value with a Python function registered under **the field's own
+  name**. `from` only names the fields it reads, so they are generated first; it does not
+  describe a formula.
+
+##### Derived fields
+
+One derivation is built in: `email`, which slugs the name in `from` into a personal address
+(`Ana García` → `ana.garcia@gmail.com`). A `derived` field with any other name needs its own
+derivation, registered before the run starts. With this schema:
+
+```yaml
+price:    {generation_type: rule, rule: uniform, low: 5.0, high: 250.0}
+quantity: {generation_type: rule, rule: uniform, low: 1, high: 6, dtype: int, round: floor}
+total:    {generation_type: rule, rule: derived, from: [price, quantity]}
+```
+
+register `total` like this, then call `sdg.generate_dataset` in the same process:
+
+```python
+from sdg.generators import register_derivation
+
+
+def derive_total(row, from_fields, faker):
+    price, quantity = (row[name] for name in from_fields)
+    return round(price * quantity, 2)
+
+
+register_derivation("total", derive_total)
+```
+
+The function receives the partial row, the names listed in `from`, and a seeded Faker; use
+that Faker for anything random, so runs stay reproducible. Some limits to know about:
+
+- Registration is Python code, so the CLI and the web UI can only use `email`.
+- `sdg validate` checks the schema, not the registry. A missing derivation is reported when
+  `generate` starts, before any row is written.
+- A name is registered once for every entity: two entities with a `total` field share the
+  function.
+- Typed exports treat a custom derivation as text, so return a string if you export to
+  `parquet` or `hf`.
+- `register_derivation` lives in `sdg.generators`, outside the stable `sdg` surface.
 
 #### `llm`
 
