@@ -375,7 +375,6 @@ function FieldControls({ entity, field, entityNames, content, catalog, onChange 
           Remove field
         </button>
       </div>
-      {/* entityNames is available for future relation-aware controls (e.g. context refs). */}
       <span className="hidden">{entityNames.length}</span>
     </div>
   );

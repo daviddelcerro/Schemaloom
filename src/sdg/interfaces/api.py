@@ -46,7 +46,7 @@ app = FastAPI(
 )
 
 # Dev-only CORS: the Vite dev server is a distinct origin, so the browser needs an explicit
-# allowance. The production origin policy is a future decision (see docs/decisions.md).
+# allowance.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

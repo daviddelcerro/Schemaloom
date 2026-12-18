@@ -3,8 +3,8 @@
 // backend bodies take the same provider enum and a free-text model, so they take the same
 // control here — one component, so the two can't drift apart.
 //
-// It never renders an API-key field: credentials come from the server environment (or, on the
-// hosted demo, from a session the UI does not own). No code path here touches a secret.
+// It never renders an API-key field: credentials come from the server environment. No code path
+// here touches a secret.
 
 /** The default pairing: an open-weights model on a self-hosted OpenAI-compatible server. */
 export const DEFAULT_PROVIDER = "openai";

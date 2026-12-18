@@ -1,6 +1,6 @@
 """Throwaway manual smoke test for the minimal generation pipeline.
 
-This is NOT the CLI (that is a future task under ``sdg.interfaces.cli``); it is a
+This is not the CLI (see ``sdg.interfaces.cli``); it is a
 hand-run script to exercise :func:`sdg.pipeline.generate_dataset` end to end against
 a real provider and eyeball the output.
 
