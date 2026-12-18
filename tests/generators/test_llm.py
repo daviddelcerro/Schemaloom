@@ -19,7 +19,6 @@ from sdg.generators.llm import (
 from sdg.generators.structural import StructuralGenerator
 from sdg.schema import load_schema_from_dict
 
-
 # ---------------------------------------------------------------------------
 # Test doubles
 # ---------------------------------------------------------------------------

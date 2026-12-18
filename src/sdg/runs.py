@@ -285,9 +285,7 @@ class RunManager:
 
         def emit(event: ProgressEvent) -> None:
             # Called from the pipeline's worker thread; bridge onto the queues' loop.
-            bus.publish_threadsafe(
-                RunEvent(RunEventType(event.event_type), _now(), event.payload)
-            )
+            bus.publish_threadsafe(RunEvent(RunEventType(event.event_type), _now(), event.payload))
 
         try:
             summary = await asyncio.to_thread(
@@ -299,9 +297,7 @@ class RunManager:
                 cancel_check=cancel_event.is_set,
             )
             run.summary = summary
-            run.status = (
-                RunStatus.CANCELLED if cancel_event.is_set() else RunStatus.COMPLETED
-            )
+            run.status = RunStatus.CANCELLED if cancel_event.is_set() else RunStatus.COMPLETED
         except Exception as exc:  # noqa: BLE001 - lifecycle boundary: record, never crash
             run.status = RunStatus.FAILED
             run.error = str(exc)
@@ -379,9 +375,7 @@ def summary_to_dict(summary: Optional[GenerationSummary]) -> Optional[dict[str, 
             }
             for metric in summary.diversity
         ],
-        "consistency_first_attempt_failure_rate": (
-            summary.consistency_first_attempt_failure_rate
-        ),
+        "consistency_first_attempt_failure_rate": (summary.consistency_first_attempt_failure_rate),
     }
 
 

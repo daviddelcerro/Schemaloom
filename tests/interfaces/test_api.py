@@ -75,9 +75,7 @@ class _FakePipeline:
         )
 
 
-def _install_manager(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pipeline: Any
-) -> None:
+def _install_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pipeline: Any) -> None:
     """Replace the module-global manager with one driven by ``pipeline``."""
     manager = RunManager(pipeline_runner=pipeline, output_root=tmp_path)
     monkeypatch.setattr(api_module, "manager", manager)
@@ -157,9 +155,7 @@ def test_create_run_with_string_schema_is_accepted(
     assert response.status_code == 201
 
 
-def test_create_run_without_schema_is_422(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_create_run_without_schema_is_422(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline())
     with TestClient(api_module.app) as client:
         response = client.post("/runs", json={"rows": {"user": 1}})
@@ -184,9 +180,7 @@ def test_create_run_with_invalid_schema_reports_errors(
 # ---------------------------------------------------------------------------
 
 
-def test_get_run_reflects_completion(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_get_run_reflects_completion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=2, per_batch_sleep=0.01))
     with TestClient(api_module.app) as client:
         run_id = client.post("/runs", json={"schema": _MINI_SCHEMA}).json()["id"]
@@ -198,17 +192,13 @@ def test_get_run_reflects_completion(
     assert body["finished_at"] is not None
 
 
-def test_get_unknown_run_is_404(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_get_unknown_run_is_404(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline())
     with TestClient(api_module.app) as client:
         assert client.get("/runs/nope").status_code == 404
 
 
-def test_list_runs_returns_all(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_list_runs_returns_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
     with TestClient(api_module.app) as client:
         id_a = client.post("/runs", json={"schema": _MINI_SCHEMA}).json()["id"]
@@ -247,9 +237,7 @@ def test_events_stream_delivers_ordered_events_and_closes(
     assert events[-1]["payload"]["status"] == "completed"
 
 
-def test_events_for_unknown_run_is_404(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_events_for_unknown_run_is_404(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline())
     with TestClient(api_module.app) as client:
         assert client.get("/runs/ghost/events").status_code == 404
@@ -280,9 +268,7 @@ def test_cancel_running_run_settles_cancelled(
     assert 0 <= delivered < requested
 
 
-def test_cancel_finished_run_is_409(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_cancel_finished_run_is_409(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
     with TestClient(api_module.app) as client:
         run_id = client.post("/runs", json={"schema": _MINI_SCHEMA}).json()["id"]
@@ -292,9 +278,7 @@ def test_cancel_finished_run_is_409(
     assert response.status_code == 409
 
 
-def test_cancel_unknown_run_is_404(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_cancel_unknown_run_is_404(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install_manager(monkeypatch, tmp_path, _FakePipeline())
     with TestClient(api_module.app) as client:
         assert client.post("/runs/ghost/cancel").status_code == 404
@@ -306,9 +290,7 @@ def test_create_run_carries_the_plausibility_flag(
     _install_manager(monkeypatch, tmp_path, _FakePipeline(batches=1))
     with TestClient(api_module.app) as client:
         default = client.post("/runs", json={"schema": _MINI_SCHEMA})
-        enabled = client.post(
-            "/runs", json={"schema": _MINI_SCHEMA, "check_plausibility": True}
-        )
+        enabled = client.post("/runs", json={"schema": _MINI_SCHEMA, "check_plausibility": True})
 
     assert default.json()["config"]["check_plausibility"] is False
     assert enabled.json()["config"]["check_plausibility"] is True

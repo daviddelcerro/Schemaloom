@@ -16,7 +16,6 @@ from sdg.generators.structural import (
 )
 from sdg.schema import load_schema_from_dict
 
-
 # ---------------------------------------------------------------------------
 # Schema builders
 # ---------------------------------------------------------------------------
@@ -102,9 +101,7 @@ def test_seed_isolation_when_adding_a_field():
     extended = _person_schema(
         seed=99,
         count=8,
-        extra_fields={
-            "score": {"generation_type": "rule", "rule": "uniform", "low": 0, "high": 1}
-        },
+        extra_fields={"score": {"generation_type": "rule", "rule": "uniform", "low": 0, "high": 1}},
     )
     base_rows = _gen(base).generate_all()["person"]
     extended_rows = _gen(extended).generate_all()["person"]

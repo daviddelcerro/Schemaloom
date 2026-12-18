@@ -350,9 +350,7 @@ def test_permanent_consistency_failure_discards_after_exactly_max_retries(
         calls["regenerations"] += 1
         return await original(self, *args, **kwargs)
 
-    monkeypatch.setattr(
-        llm_module.SemanticGenerator, "regenerate_field", _counting_regenerate
-    )
+    monkeypatch.setattr(llm_module.SemanticGenerator, "regenerate_field", _counting_regenerate)
 
     summary = generate_dataset(
         schema_path,
@@ -600,7 +598,9 @@ def test_a_clause_reused_across_rows_reaches_the_summary(tmp_path: Path) -> None
     assert len(metric.repeated_phrases) == 1
     reported = metric.repeated_phrases[0]
     # Whichever window is reported, it is part of the template and not of the author name.
-    boilerplate = "we regret to inform our valued readers that could not attend the scheduled session"
+    boilerplate = (
+        "we regret to inform our valued readers that could not attend the scheduled session"
+    )
     assert reported.phrase in boilerplate
     assert reported.values == metric.count
     assert "repeated in" in summary.format_summary()

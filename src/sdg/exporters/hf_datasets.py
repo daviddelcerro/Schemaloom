@@ -104,9 +104,7 @@ class HFExporter(Exporter):
         try:
             self._parquet.close()  # flush Parquet footers before loading them back
             for entity in self._row_counts:
-                dataset = datasets.Dataset.from_parquet(
-                    str(self._parquet.path_for(entity))
-                )
+                dataset = datasets.Dataset.from_parquet(str(self._parquet.path_for(entity)))
                 dataset = dataset.cast(self._features_by_entity[entity])
                 self._publish(entity, dataset)
             self._write_card()

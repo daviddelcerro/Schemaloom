@@ -182,8 +182,15 @@ def test_an_opening_below_the_minimum_is_left_alone() -> None:
 def test_a_minority_opening_survives_a_larger_field() -> None:
     """Three shared openings out of ten is under the share, so nothing is rejected."""
     shared = [f"Alpha {n}" for n in range(3)]
-    varied = ["Boreal cut", "Cinder rise", "Delta arc", "Ember fall", "Fjord line",
-              "Gale mark", "Harbour end"]
+    varied = [
+        "Boreal cut",
+        "Cinder rise",
+        "Delta arc",
+        "Ember fall",
+        "Fjord line",
+        "Gale mark",
+        "Harbour end",
+    ]
 
     assert _accept_all(_lexical(), shared + varied) == shared + varied
 

@@ -105,9 +105,7 @@ def _parse_row_overrides(rows: Optional[list[str]]) -> dict[str, int]:
         name, sep, raw = item.partition("=")
         name = name.strip()
         if not sep or not name:
-            raise typer.BadParameter(
-                f"expected 'entity=N', got {item!r}", param_hint="--rows"
-            )
+            raise typer.BadParameter(f"expected 'entity=N', got {item!r}", param_hint="--rows")
         try:
             count = int(raw)
         except ValueError:
@@ -132,9 +130,7 @@ def _fail(message: str) -> None:
 
 @app.command()
 def generate(
-    schema_path: Path = typer.Argument(
-        ..., help="Path to the schema file (YAML or JSON)."
-    ),
+    schema_path: Path = typer.Argument(..., help="Path to the schema file (YAML or JSON)."),
     output_dir: Path = typer.Option(
         Path("./out"),
         "--output-dir",
@@ -188,9 +184,7 @@ def generate(
     verbose: bool = typer.Option(
         False, "--verbose", help="Show detailed per-gate curation progress (DEBUG)."
     ),
-    debug: bool = typer.Option(
-        False, "--debug", help="Re-raise errors with a full traceback."
-    ),
+    debug: bool = typer.Option(False, "--debug", help="Re-raise errors with a full traceback."),
 ) -> None:
     """Generate a curated dataset from a schema and write it to disk.
 
@@ -240,9 +234,7 @@ def _enforce_delivery(summary: GenerationSummary) -> None:
         summary: The completed run summary.
     """
     empty = [
-        entity
-        for entity in summary.rows_requested
-        if summary.rows_per_entity.get(entity, 0) == 0
+        entity for entity in summary.rows_requested if summary.rows_per_entity.get(entity, 0) == 0
     ]
     if empty:
         _fail(f"no usable rows delivered for: {', '.join(empty)}")
@@ -250,12 +242,8 @@ def _enforce_delivery(summary: GenerationSummary) -> None:
 
 @app.command()
 def validate(
-    schema_path: Path = typer.Argument(
-        ..., help="Path to the schema file (YAML or JSON)."
-    ),
-    debug: bool = typer.Option(
-        False, "--debug", help="Re-raise errors with a full traceback."
-    ),
+    schema_path: Path = typer.Argument(..., help="Path to the schema file (YAML or JSON)."),
+    debug: bool = typer.Option(False, "--debug", help="Re-raise errors with a full traceback."),
 ) -> None:
     """Validate a schema and report its entity and field generation order.
 

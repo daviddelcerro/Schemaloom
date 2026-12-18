@@ -244,10 +244,7 @@ class GenerationSummary:
         """
         if self.consistency_first_attempt_evaluated == 0:
             return None
-        return (
-            self.consistency_first_attempt_failures
-            / self.consistency_first_attempt_evaluated
-        )
+        return self.consistency_first_attempt_failures / self.consistency_first_attempt_evaluated
 
     def never_applicable_fields(self) -> list[tuple[str, str]]:
         """Return the ``(entity, field)`` pairs whose ``when`` condition matched no row.
@@ -470,9 +467,7 @@ def generate_dataset(
 
     validator = validator if validator is not None else FieldValidator()
     deduplicator = (
-        deduplicator
-        if deduplicator is not None
-        else SemanticDeduplicator(model=embedding_model)
+        deduplicator if deduplicator is not None else SemanticDeduplicator(model=embedding_model)
     )
     consistency_checker = (
         consistency_checker if consistency_checker is not None else RuleConsistencyChecker()
@@ -872,15 +867,11 @@ async def _curate_field(
                     if not consistency.ok:
                         stats.consistency_first_attempt_failures += 1
                 if consistency.ok:
-                    _log_check(
-                        entity_name, row_id, field_name, _CHECK_CONSISTENCY, True, None
-                    )
+                    _log_check(entity_name, row_id, field_name, _CHECK_CONSISTENCY, True, None)
                     return _FieldOutcome(ok=True, embedding=dedup.embedding)
                 last_check = _CHECK_CONSISTENCY
                 last_reason = consistency.reason or last_reason
-                _log_check(
-                    entity_name, row_id, field_name, _CHECK_CONSISTENCY, False, last_reason
-                )
+                _log_check(entity_name, row_id, field_name, _CHECK_CONSISTENCY, False, last_reason)
 
         if attempt < max_retries:
             # Feed only meaningful strings back as negative context (blank/None carry none).
@@ -939,9 +930,7 @@ def _measure_diversity(
         if not values:
             continue
         metrics.append(
-            analyzer.analyze(
-                entity_name, field_name, values, structural_values=structural_values
-            )
+            analyzer.analyze(entity_name, field_name, values, structural_values=structural_values)
         )
     return metrics
 
@@ -999,9 +988,7 @@ async def _fill_batch(
     id_field = next(iter(schema.entities[entity_name].fields))
 
     def _on_row_filled(ename: str, row: dict) -> None:
-        progress(
-            ProgressEvent(EVENT_ROW_GENERATED, {"entity": ename, "row_id": row.get(id_field)})
-        )
+        progress(ProgressEvent(EVENT_ROW_GENERATED, {"entity": ename, "row_id": row.get(id_field)}))
 
     targets = _relation_targets(schema, entity_name)
     scoped: GeneratedData = {name: generated[name] for name in targets}
@@ -1011,7 +998,13 @@ async def _fill_batch(
         return []
     except FieldGenerationError:
         return await _fill_row_by_row(
-            semantic_gen, schema, entity_name, generated, batch, targets, start_index,
+            semantic_gen,
+            schema,
+            entity_name,
+            generated,
+            batch,
+            targets,
+            start_index,
             _on_row_filled,
         )
 

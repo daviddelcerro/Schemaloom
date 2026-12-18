@@ -21,7 +21,6 @@ from sdg.generators.structural import StructuralGenerator
 from sdg.pipeline import generate_dataset
 from sdg.schema import load_schema_from_dict
 
-
 # ---------------------------------------------------------------------------
 # Test doubles
 # ---------------------------------------------------------------------------

@@ -77,9 +77,7 @@ def _normalize(text: str) -> str:
 def _tokens(normalized: str) -> list[str]:
     """Split normalised text into alphanumeric tokens of a meaningful length."""
     return [
-        tok
-        for tok in re.split(r"[^a-z0-9]+", normalized)
-        if len(tok) >= _MIN_PARTIAL_TOKEN_LEN
+        tok for tok in re.split(r"[^a-z0-9]+", normalized) if len(tok) >= _MIN_PARTIAL_TOKEN_LEN
     ]
 
 

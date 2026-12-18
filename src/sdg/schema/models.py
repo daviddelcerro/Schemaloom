@@ -607,8 +607,7 @@ class Schema(_Base):
                 self.field_order(ename)
             except _CycleError as exc:
                 errors.append(
-                    f"Entity {ename!r}: field dependency cycle detected: "
-                    + " -> ".join(exc.cycle)
+                    f"Entity {ename!r}: field dependency cycle detected: " + " -> ".join(exc.cycle)
                 )
 
         if errors:
@@ -712,9 +711,7 @@ class Schema(_Base):
             _CycleError: If the entity relation graph contains a cycle.
         """
         deps: dict[str, set[str]] = {
-            name: {
-                rel.entity for rel in entity.relations.values() if rel.entity in self.entities
-            }
+            name: {rel.entity for rel in entity.relations.values() if rel.entity in self.entities}
             for name, entity in self.entities.items()
         }
         return _toposort(deps)

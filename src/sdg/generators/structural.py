@@ -143,9 +143,7 @@ def _seed_int(seq: np.random.SeedSequence) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _build_datetime_sampler(
-    rng: np.random.Generator, rule: DatetimeRule
-) -> Callable[[], datetime]:
+def _build_datetime_sampler(rng: np.random.Generator, rule: DatetimeRule) -> Callable[[], datetime]:
     """Return a zero-arg sampler for a ``datetime_distribution`` field.
 
     Days weighted by ``weekday_bias``, hours by ``hours_peak`` (if given); minutes/seconds
@@ -335,9 +333,7 @@ class StructuralGenerator:
 
     # -- internal generation ---------------------------------------------
 
-    def _iter_batches(
-        self, batch_size: int | None
-    ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    def _iter_batches(self, batch_size: int | None) -> Iterator[tuple[str, list[dict[str, Any]]]]:
         """Drive generation across entities, storing completed ones so relations resolve."""
         generated: GeneratedData = {}
         for ename in self.schema.entity_order():
@@ -518,9 +514,7 @@ class StructuralGenerator:
             target_rows = generated[rel.entity]
             target_count = len(target_rows)
             id_field = next(iter(self.schema.entities[rel.entity].fields))
-            rng = np.random.default_rng(
-                _child_seed_sequence(self.seed, ename, "relation", rname)
-            )
+            rng = np.random.default_rng(_child_seed_sequence(self.seed, ename, "relation", rname))
             forbidden_from: str | None = None
             if (
                 rel.constraint is not None

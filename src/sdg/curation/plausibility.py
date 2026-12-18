@@ -209,9 +209,7 @@ def parse_findings(
         if not positions:
             continue
         raw_columns = entry.get("columns")
-        columns = (
-            tuple(str(c) for c in raw_columns) if isinstance(raw_columns, list) else ()
-        )
+        columns = tuple(str(c) for c in raw_columns) if isinstance(raw_columns, list) else ()
         findings.append(PlausibilityFinding(entity, positions, columns, reason))
     return findings
 
@@ -261,6 +259,4 @@ class LLMPlausibilityChecker(PlausibilityChecker):
         except Exception as exc:  # noqa: BLE001 - a report-only gate never fails a run
             _logger.warning("plausibility: audit call failed (%s); skipping this batch", exc)
             return []
-        return parse_findings(
-            answer, entity, batch_size=len(rows), start_index=start_index
-        )
+        return parse_findings(answer, entity, batch_size=len(rows), start_index=start_index)

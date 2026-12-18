@@ -433,9 +433,7 @@ class SemanticGenerator:
 
     # -- single-field regeneration (curation retry path) -----------------
 
-    def relation_index(
-        self, structural: GeneratedData
-    ) -> dict[str, dict[Any, dict[str, Any]]]:
+    def relation_index(self, structural: GeneratedData) -> dict[str, dict[Any, dict[str, Any]]]:
         """Build the identifying-value index used to resolve relation targets.
 
         Exposed so curation can build it once per batch and reuse it.
@@ -613,9 +611,7 @@ class SemanticGenerator:
         Args:
             temperature: Sampling temperature for this call; ``None`` uses the baseline.
         """
-        effective_temperature = (
-            temperature if temperature is not None else self.config.temperature
-        )
+        effective_temperature = temperature if temperature is not None else self.config.temperature
         last_error: Exception | None = None
         for attempt in range(self.config.max_retries + 1):
             try:

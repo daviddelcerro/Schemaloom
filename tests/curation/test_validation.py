@@ -136,9 +136,7 @@ def test_trailing_commentary_fails_with_clean_counterexample() -> None:
     assert "trailing meta-commentary" in bad.reason
     # Passing case: a normal signature with a legitimate "please note" aside that
     # does not describe the email itself.
-    assert _validator().validate(
-        "Please note the deadline is Friday.\n\nBest regards,\nDana"
-    ).ok
+    assert _validator().validate("Please note the deadline is Friday.\n\nBest regards,\nDana").ok
 
 
 def test_new_default_pattern_lists_are_non_empty() -> None:

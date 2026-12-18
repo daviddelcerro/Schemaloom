@@ -258,9 +258,7 @@ def test_generate_zero_delivered_rows_exits_nonzero(
 def test_generate_bad_rows_override_is_rejected(tmp_path: Path) -> None:
     schema_path = _write_llm_schema(tmp_path)
 
-    result = runner.invoke(
-        app, ["generate", str(schema_path), "--rows", "user"]  # missing '=N'
-    )
+    result = runner.invoke(app, ["generate", str(schema_path), "--rows", "user"])  # missing '=N'
 
     assert result.exit_code != 0
     assert "Traceback" not in result.output
@@ -272,9 +270,7 @@ def test_generate_unknown_entity_override_reports_clean_error(
     _patch_pipeline(monkeypatch, _EchoProvider())
     schema_path = _write_llm_schema(tmp_path)
 
-    result = runner.invoke(
-        app, ["generate", str(schema_path), "--rows", "ghost=5"]
-    )
+    result = runner.invoke(app, ["generate", str(schema_path), "--rows", "ghost=5"])
 
     assert result.exit_code != 0
     assert "unknown entity" in result.output
@@ -317,9 +313,7 @@ def test_generate_sql_format_writes_to_the_target_database(
 # ---------------------------------------------------------------------------
 
 
-def test_debug_flag_surfaces_traceback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_debug_flag_surfaces_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     schema_path = _write_llm_schema(tmp_path)
 
     def _boom(*args: Any, **kwargs: Any) -> Any:
@@ -336,9 +330,7 @@ def test_debug_flag_surfaces_traceback(
         )
 
 
-def test_without_debug_only_clean_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_without_debug_only_clean_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     schema_path = _write_llm_schema(tmp_path)
 
     def _boom(*args: Any, **kwargs: Any) -> Any:
