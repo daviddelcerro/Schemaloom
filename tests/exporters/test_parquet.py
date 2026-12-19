@@ -6,11 +6,12 @@ from datetime import datetime
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import pytest
 
 from sdg.exporters.parquet import ParquetExporter
 from sdg.generators.structural import StructuralGenerator
 from sdg.schema import load_schema_from_dict
-from sdg.schema.types import derive_types
+from sdg.schema.types import ColumnType, LogicalType, derive_types
 
 _SCHEMA = {
     "name": "s",
@@ -113,3 +114,10 @@ def test_unknown_entity_fails_loudly(tmp_path: Path) -> None:
             assert "ghost" in str(exc)
         else:  # pragma: no cover - the write must raise
             raise AssertionError("expected a KeyError for an entity with no derived types")
+
+
+def test_a_value_that_does_not_fit_names_the_column(tmp_path: Path) -> None:
+    types = {"item": {"total": ColumnType(LogicalType.STRING)}}
+    with ParquetExporter(tmp_path, types) as exporter:
+        with pytest.raises(ValueError, match="entity 'item', column 'total'.*dtype"):
+            exporter.write("item", [{"total": 12.5}])

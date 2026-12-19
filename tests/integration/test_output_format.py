@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 import yaml
 
+from sdg.generators import structural
 from sdg.curation.dedup import SemanticDeduplicator
 from sdg.curation.diversity import DiversityAnalyzer
 from sdg.generators.llm import LLMGenerationConfig
@@ -176,3 +177,46 @@ def test_unknown_format_raises_value_error(tmp_path: Path) -> None:
             provider=_EchoProvider(),
             output_format="avro",  # a genuinely unsupported format
         )
+
+
+def test_a_numeric_derivation_keeps_its_type_in_every_typed_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datasets
+    import pyarrow.parquet as pq
+    from sqlalchemy import create_engine, inspect
+
+    monkeypatch.setattr(structural, "_DERIVATIONS", dict(structural._DERIVATIONS))
+    structural.register_derivation("total", lambda row, fields, fake: row["price"] * 2)
+    price = {"generation_type": "rule", "rule": "uniform", "low": 1.0, "high": 9.0}
+    total = {"generation_type": "rule", "rule": "derived", "from": ["price"], "dtype": "float"}
+    path = tmp_path / "schema.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "orders",
+                "entities": {"item": {"count": 3, "fields": {"price": price, "total": total}}},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    for output_format in ("parquet", "hf", "sql"):
+        generate_dataset(
+            path,
+            tmp_path / output_format,
+            provider_config=LLMGenerationConfig(provider="openai", model="gpt-4o-mini"),
+            output_format=output_format,
+        )
+
+    table = pq.read_table(tmp_path / "parquet" / "item.parquet")
+    assert str(table.schema.field("total").type) == "double"
+    assert all(row["total"] == row["price"] * 2 for row in table.to_pylist())
+    saved = datasets.load_from_disk(str(tmp_path / "hf" / "item"))
+    assert saved.features["total"].dtype == "float64"
+    engine = create_engine(f"sqlite:///{(tmp_path / 'sql' / 'dataset.db').as_posix()}")
+    sql_types = {
+        column["name"]: str(column["type"]) for column in inspect(engine).get_columns("item")
+    }
+    engine.dispose()
+    assert sql_types["total"] == sql_types["price"]

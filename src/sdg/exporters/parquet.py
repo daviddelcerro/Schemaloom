@@ -84,12 +84,23 @@ class ParquetExporter(Exporter):
         return writer
 
     def _to_table(self, entity: str, rows: Sequence[dict[str, Any]]) -> pa.Table:
-        """Build one Arrow table from a batch, column order following the schema."""
+        """Build one Arrow table from a batch, column order following the schema.
+
+        Raises:
+            ValueError: If a value does not fit its column's type.
+        """
         schema = self._schemas[entity]
-        arrays = [
-            pa.array([row.get(name) for row in rows], type=field.type)
-            for name, field in zip(schema.names, schema)
-        ]
+        arrays = []
+        for name, field in zip(schema.names, schema):
+            try:
+                arrays.append(pa.array([row.get(name) for row in rows], type=field.type))
+            except (pa.ArrowTypeError, pa.ArrowInvalid) as exc:
+                # Arrow's own message names neither the column nor the remedy.
+                raise ValueError(
+                    f"entity {entity!r}, column {name!r}: a value does not fit the exported "
+                    f"type {field.type} ({exc}). If this is a derived field, declare its "
+                    f"dtype in the schema"
+                ) from exc
         return pa.Table.from_arrays(arrays, schema=schema)
 
     def close(self) -> None:

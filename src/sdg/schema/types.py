@@ -7,8 +7,8 @@ never from inferring on generated data.
 Five logical types cover what the generator produces (``STRING``, ``INT``, ``FLOAT``,
 ``BOOL``, ``DATETIME``), plus ``enum_classes`` on a closed all-string categorical (the only
 shape that maps to a ``ClassLabel``). Derivation is a ``generator -> type`` mapping; an
-unmapped Faker provider or a custom ``derived`` field falls back to ``STRING`` with a
-warning. Columns are emitted in row-key order (relations first, then fields).
+unmapped Faker provider or a ``derived`` field without ``dtype`` falls back to ``STRING`` with
+a warning. Columns are emitted in row-key order (relations first, then fields).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Optional
 from .models import (
     CategoricalRule,
     DatetimeRule,
+    DerivedRule,
     FakerField,
     LLMField,
     NormalRule,
@@ -200,13 +201,14 @@ def _field_type(field: object, entity: str, column: str, *, warn: bool = True) -
         return ColumnType(LogicalType.DATETIME)
     if isinstance(field, LLMField):
         return ColumnType(LogicalType.STRING)
-    # DerivedRule (or any field with no statically known type): fall back to STRING.
+    if isinstance(field, DerivedRule) and field.dtype is not None:
+        return ColumnType(LogicalType(field.dtype))
     if warn:
         _logger.warning(
-            "entity %r, column %r: %s has no statically known type; exporting as string.",
+            "entity %r, column %r: derived field without a dtype; exporting as string. "
+            "Declare its dtype if it is not text.",
             entity,
             column,
-            type(field).__name__,
         )
     return ColumnType(LogicalType.STRING)
 

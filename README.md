@@ -303,7 +303,7 @@ derivation, registered before the run starts. With this schema:
 ```yaml
 price:    {generation_type: rule, rule: uniform, low: 5.0, high: 250.0}
 quantity: {generation_type: rule, rule: uniform, low: 1, high: 6, dtype: int, round: floor}
-total:    {generation_type: rule, rule: derived, from: [price, quantity]}
+total:    {generation_type: rule, rule: derived, from: [price, quantity], dtype: float}
 ```
 
 register `total` like this, then call `sdg.generate_dataset` in the same process:
@@ -328,8 +328,10 @@ that Faker for anything random, so runs stay reproducible. Some limits to know a
   `generate` starts, before any row is written.
 - A name is registered once for every entity: two entities with a `total` field share the
   function.
-- Typed exports treat a custom derivation as text, so return a string if you export to
-  `parquet` or `hf`.
+- Declare `dtype` (`string`, `int`, `float`, `bool` or `datetime`) when the value is not text.
+  Without it, the typed formats (`parquet`, `hf`, `sql`) treat the column as text, and a number
+  stops a `parquet` or `hf` export. A function that returns another type than the declared one
+  is reported as an error.
 - `register_derivation` lives in `sdg.generators`, outside the stable `sdg` surface.
 
 #### `llm`

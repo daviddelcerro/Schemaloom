@@ -67,6 +67,10 @@ class UnknownDerivationError(GeneratorConfigError):
     """Raised when a ``derived`` field has no matching registered derivation."""
 
 
+class DerivationTypeError(GeneratorConfigError):
+    """Raised when a derivation returns a value that does not match the declared ``dtype``."""
+
+
 class UnsatisfiableConstraintError(GeneratorConfigError):
     """Raised when a relation constraint (e.g. ``!=``) can never be satisfied."""
 
@@ -86,6 +90,37 @@ def register_derivation(name: str, fn: DerivationFn) -> None:
         fn: The derivation callable ``(row, from_fields, faker) -> value``.
     """
     _DERIVATIONS[name] = fn
+
+
+def _cast_derived(value: Any, dtype: str, ename: str, fname: str) -> Any:
+    """Return ``value`` as a plain Python value of ``dtype``; ``None`` is always allowed.
+
+    Only lossless conversions are made (a whole number to ``float``, a NumPy scalar to its
+    Python type). Anything else is a bug in the derivation, and is reported here with the
+    field's name rather than by an exporter after the text has been generated.
+
+    Raises:
+        DerivationTypeError: If ``value`` is of another type.
+    """
+    if value is None:
+        return None
+    if isinstance(value, np.generic):
+        value = value.item()
+    is_bool = isinstance(value, bool)  # bool is an int subclass
+    if dtype == "float" and isinstance(value, (int, float)) and not is_bool:
+        return float(value)
+    if dtype == "int" and isinstance(value, int) and not is_bool:
+        return value
+    if (
+        (dtype == "bool" and is_bool)
+        or (dtype == "string" and isinstance(value, str))
+        or (dtype == "datetime" and isinstance(value, datetime))
+    ):
+        return value
+    raise DerivationTypeError(
+        f"Entity {ename!r}, field {fname!r}: the derivation returned {value!r} "
+        f"({type(value).__name__}), but the field declares dtype {dtype!r}"
+    )
 
 
 def _slugify_name(value: str) -> str:
@@ -439,7 +474,10 @@ class StructuralGenerator:
             fake.seed_instance(_seed_int(seq))
             fn = _DERIVATIONS[fname]
             from_fields = list(field.from_fields)
-            return lambda row: fn(row, from_fields, fake)
+            dtype = field.dtype
+            if dtype is None:
+                return lambda row: fn(row, from_fields, fake)
+            return lambda row: _cast_derived(fn(row, from_fields, fake), dtype, ename, fname)
 
         return self._build_distribution_producer(field, seq)
 

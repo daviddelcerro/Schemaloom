@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import logging
 
+import pytest
+
 from sdg.generators.structural import StructuralGenerator
 from sdg.schema import load_schema_from_dict
 from sdg.schema.types import LogicalType, derive_types
@@ -121,6 +123,25 @@ def test_derived_field_falls_back_to_string_with_warning(caplog) -> None:
         cols = derive_types(schema)
     assert cols["e"]["email"].logical is LogicalType.STRING
     assert any("email" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("dtype", ["string", "int", "float", "bool", "datetime"])
+def test_derived_field_uses_its_declared_dtype(dtype: str, caplog) -> None:
+    schema = _schema(
+        {
+            "base": {"generation_type": "faker", "provider": "name"},
+            "value": {
+                "generation_type": "rule",
+                "rule": "derived",
+                "from": ["base"],
+                "dtype": dtype,
+            },
+        }
+    )
+    with _capture_warnings(caplog):
+        cols = derive_types(schema)
+    assert cols["e"]["value"].logical is LogicalType(dtype)
+    assert caplog.records == []
 
 
 def test_mixed_categorical_falls_back_to_string_with_warning(caplog) -> None:

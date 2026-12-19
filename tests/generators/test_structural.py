@@ -5,8 +5,10 @@ from __future__ import annotations
 import unicodedata
 from datetime import datetime
 
+import numpy as np
 import pytest
 
+from sdg.generators import structural
 from sdg.generators.structural import (
     StructuralGenerator,
     UnknownDerivationError,
@@ -528,3 +530,61 @@ def test_locale_aware_faker_is_deterministic():
     a = _gen(schema).generate_all()["person"]
     b = _gen(schema).generate_all()["person"]
     assert [r["full_name"] for r in a] == [r["full_name"] for r in b]
+
+
+# ---------------------------------------------------------------------------
+# Derived dtype
+# ---------------------------------------------------------------------------
+
+
+def _derived_value(monkeypatch, returned, dtype):
+    """Generate one row whose ``value`` field is computed as ``returned``."""
+    monkeypatch.setattr(structural, "_DERIVATIONS", dict(structural._DERIVATIONS))
+    register_derivation("value", lambda row, fields, fake: returned)
+    field = {"generation_type": "rule", "rule": "derived", "from": ["base"]}
+    if dtype is not None:
+        field["dtype"] = dtype
+    schema = {
+        "name": "typed",
+        "seed": 1,
+        "entities": {
+            "item": {
+                "count": 1,
+                "fields": {
+                    "base": {"generation_type": "faker", "provider": "word"},
+                    "value": field,
+                },
+            }
+        },
+    }
+    return _gen(schema).generate_all()["item"][0]["value"]
+
+
+@pytest.mark.parametrize(
+    ("returned", "dtype", "expected"),
+    [
+        (2.5, "float", 2.5),
+        (3, "float", 3.0),
+        (np.float64(2.5), "float", 2.5),
+        (np.int64(3), "int", 3),
+        (True, "bool", True),
+        ("x", "string", "x"),
+        (datetime(2024, 1, 2), "datetime", datetime(2024, 1, 2)),
+        (None, "int", None),
+        (2.5, None, 2.5),
+    ],
+)
+def test_derived_value_matches_its_dtype(monkeypatch, returned, dtype, expected):
+    value = _derived_value(monkeypatch, returned, dtype)
+    assert value == expected
+    assert type(value) is type(expected)
+
+
+@pytest.mark.parametrize(
+    ("returned", "dtype"),
+    [(2.5, "int"), (True, "int"), (True, "float"), ("3", "int"), (3, "string"), (1, "bool")],
+)
+def test_derived_value_of_another_type_is_reported(monkeypatch, returned, dtype):
+    with pytest.raises(structural.DerivationTypeError, match="'item', field 'value'") as excinfo:
+        _derived_value(monkeypatch, returned, dtype)
+    assert f"dtype {dtype!r}" in str(excinfo.value)

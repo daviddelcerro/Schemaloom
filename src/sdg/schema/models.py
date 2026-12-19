@@ -299,6 +299,8 @@ class DerivedRule(_RuleBase):
     Attributes:
         rule: Always ``"derived"``.
         from_fields: Names of same-entity fields this field depends on (alias ``from``).
+        dtype: Type of the computed value. The schema cannot see what the derivation
+            returns, so without it the typed exporters store the column as text.
     """
 
     rule: Literal["derived"] = Field(description='Always ``"derived"``.')
@@ -306,6 +308,14 @@ class DerivedRule(_RuleBase):
         alias="from",
         min_length=1,
         description="Names of same-entity fields this field depends on (alias ``from``).",
+    )
+    dtype: Optional[Literal["string", "int", "float", "bool", "datetime"]] = Field(
+        default=None,
+        description=(
+            "Type of the computed value: ``string``, ``int``, ``float``, ``bool`` or "
+            "``datetime``. Declare it for anything but text: without it, typed exports "
+            "treat the column as a string."
+        ),
     )
 
 
