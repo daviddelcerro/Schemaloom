@@ -6,8 +6,8 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sdg.curation.consistency import RuleConsistencyChecker
-from sdg.schema.models import LLMField
+from schemaloom.curation.consistency import RuleConsistencyChecker
+from schemaloom.schema.models import LLMField
 
 
 def _field(context: list[Any], prompt: str = "write something") -> LLMField:
@@ -109,7 +109,7 @@ def test_an_anchor_that_cannot_be_resolved_is_reported_not_silently_skipped(capl
     """A quietly unenforced anchor is indistinguishable from one that passed."""
     field = _field([_anchor("full_name", relation="author")])
 
-    with caplog.at_level(logging.INFO, logger="sdg.curation.consistency"):
+    with caplog.at_level(logging.INFO, logger="schemaloom.curation.consistency"):
         result = _check(field, "text naming nobody", {}, {})
 
     assert result.ok  # nothing to compare against, so the value still passes

@@ -15,11 +15,11 @@ import numpy as np
 import pytest
 import yaml
 
-from sdg.generators import structural
-from sdg.curation.dedup import SemanticDeduplicator
-from sdg.curation.diversity import DiversityAnalyzer
-from sdg.generators.llm import LLMGenerationConfig
-from sdg.pipeline import generate_dataset
+from schemaloom.generators import structural
+from schemaloom.curation.dedup import SemanticDeduplicator
+from schemaloom.curation.diversity import DiversityAnalyzer
+from schemaloom.generators.llm import LLMGenerationConfig
+from schemaloom.pipeline import generate_dataset
 
 _SEED = 7
 

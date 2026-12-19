@@ -2,7 +2,7 @@
 
 The YAML files here ship as package data and feed both the UI's template picker (via the
 API) and the few-shot examples for LLM schema drafting. Every template must pass
-``sdg validate``; add a description below when adding a file.
+``schemaloom validate``; add a description below when adding a file.
 """
 
 from functools import lru_cache
@@ -58,7 +58,7 @@ def _load_templates() -> tuple[dict[str, Any], ...]:
     undescribed = sorted(set(on_disk) - set(_DESCRIPTIONS))
     if undescribed:
         raise RuntimeError(
-            "schema templates are shipped but undescribed in sdg.schema.templates: "
+            "schema templates are shipped but undescribed in schemaloom.schema.templates: "
             + ", ".join(f"{name}.yaml" for name in undescribed)
         )
 

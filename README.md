@@ -1,4 +1,4 @@
-# Synthetic Data Generator
+# Schemaloom
 
 Domain-agnostic synthetic dataset generator. Define a schema (YAML or JSON), get a
 clean, diverse, curated dataset.
@@ -22,7 +22,8 @@ clean, diverse, curated dataset.
 ## Installation
 
 ```bash
-pip install synthetic-data-generator  # not yet published
+pip install schemaloom                # not yet published
+pip install "schemaloom[embeddings]"  # with an extra, see below
 ```
 
 From a source checkout:
@@ -58,7 +59,7 @@ check a schema) and `generate` (run the pipeline and write the dataset).
 ### Draft a schema
 
 ```bash
-sdg init "Support tickets from a telecom company, with customers and agents" \
+schemaloom init "Support tickets from a telecom company, with customers and agents" \
   --output tickets.yaml --api-base http://localhost:8080/v1
 ```
 
@@ -73,7 +74,7 @@ Loads and validates the schema only — no generation, no provider calls — and
 the entity and per-entity field generation order:
 
 ```bash
-sdg validate examples/schemas/emails.yaml
+schemaloom validate examples/schemas/emails.yaml
 ```
 
 ```text
@@ -97,7 +98,7 @@ free-text fields), so it generates fully offline — **no LLM provider or API ke
 required**:
 
 ```bash
-sdg generate examples/schemas/people.yaml --output-dir out --rows person=20
+schemaloom generate examples/schemas/people.yaml --output-dir out --rows person=20
 ```
 
 This writes `out/person.jsonl` and prints a run summary. Useful flags:
@@ -109,12 +110,12 @@ repeatable), `--format` (`jsonl`, `csv`, `json`, `parquet`, `hf`, `sql`), `--tar
 output. The command exits non-zero only
 if an entity delivered zero usable rows.
 
-`parquet` and `hf` are optional extras (`pip install synthetic-data-generator[parquet]`
+`parquet` and `hf` are optional extras (`pip install schemaloom[parquet]`
 / `[hf]`); `sql` needs nothing extra and writes a SQLite `dataset.db` in the output
 directory unless `--target` names another database:
 
 ```bash
-sdg generate examples/schemas/people.yaml --format sql --target postgresql+psycopg://user@host/db
+schemaloom generate examples/schemas/people.yaml --format sql --target postgresql+psycopg://user@host/db
 ```
 
 Schemas with `llm` fields (e.g. `examples/schemas/emails.yaml`) call an LLM for their
@@ -127,7 +128,7 @@ OpenAI API. Point `--api-base` at it, up to and including `/v1`:
 
 ```bash
 export OPENAI_API_KEY=local   # any non-empty value if your server does not check keys
-sdg generate examples/schemas/emails.yaml --api-base http://localhost:8080/v1
+schemaloom generate examples/schemas/emails.yaml --api-base http://localhost:8080/v1
 ```
 
 `OPENAI_BASE_URL` sets the same thing from the environment; the flag wins. If the server
@@ -141,7 +142,7 @@ Other providers keep their own default.
 #### Ollama
 
 ```bash
-sdg generate examples/schemas/emails.yaml --provider ollama --model llama3
+schemaloom generate examples/schemas/emails.yaml --provider ollama --model llama3
 ```
 
 #### Hosted providers
@@ -150,11 +151,12 @@ Set the provider's standard API key environment variable:
 
 ```bash
 export OPENAI_API_KEY=...   # provider key comes from the environment, never the schema
-sdg generate examples/schemas/emails.yaml --provider openai --model gpt-4o-mini
+schemaloom generate examples/schemas/emails.yaml --provider openai --model gpt-4o-mini
 ```
 
 Running locally from a source checkout (before installing the package), use
-`python -m sdg` in place of `sdg`, e.g. `python -m sdg validate examples/schemas/emails.yaml`.
+`python -m schemaloom` in place of `schemaloom`, e.g.
+`python -m schemaloom validate examples/schemas/emails.yaml`.
 
 ## Python library
 
@@ -163,10 +165,12 @@ the CLI and the REST API build the same one — and `to_pipeline_kwargs()` maps 
 `generate_dataset`:
 
 ```python
-import sdg
+import schemaloom
 
-config = sdg.RunConfig(api_base="http://localhost:8080/v1", output_format="jsonl")
-summary = sdg.generate_dataset("examples/schemas/emails.yaml", "out", **config.to_pipeline_kwargs())
+config = schemaloom.RunConfig(api_base="http://localhost:8080/v1", output_format="jsonl")
+summary = schemaloom.generate_dataset(
+    "examples/schemas/emails.yaml", "out", **config.to_pipeline_kwargs()
+)
 
 print(summary.format_summary())
 print(summary.rows_delivered, summary.discard_count)
@@ -177,13 +181,13 @@ A schema can be drafted from a description too. `draft_schema` is a coroutine:
 ```python
 import asyncio
 
-config = sdg.SchemaInitConfig(api_base="http://localhost:8080/v1", max_attempts=3)
-draft = asyncio.run(sdg.draft_schema("A library's books and loans", config))
+config = schemaloom.SchemaInitConfig(api_base="http://localhost:8080/v1", max_attempts=3)
+draft = asyncio.run(schemaloom.draft_schema("A library's books and loans", config))
 
 print(draft.schema)  # YAML text, also when draft.valid is False; see draft.errors
 ```
 
-The public surface is what `sdg` exports: `generate_dataset`, `GenerationSummary`,
+The public surface is what `schemaloom` exports: `generate_dataset`, `GenerationSummary`,
 `DiscardRecord`, `RunConfig`, `RunManager`, `RunStatus`, `LLMGenerationConfig`,
 `load_schema`, `load_schema_from_dict`, `Schema`, `SchemaValidationError`,
 `list_templates`, `draft_schema`, `SchemaInitConfig`, `SchemaDraftResult`.
@@ -193,7 +197,7 @@ The public surface is what `sdg` exports: `generate_dataset`, `GenerationSummary
 The same pipeline is exposed as an async, stateful HTTP service. Start it with:
 
 ```bash
-uvicorn sdg.interfaces.api:app --reload
+uvicorn schemaloom.interfaces.api:app --reload
 ```
 
 Endpoints:
@@ -338,7 +342,7 @@ cannot run code. Things to know:
 
 - `dtype` is the type of the result (`string`, `int`, `float`, `bool` or `datetime`), and `string`
   if you leave it out. A formula that mixes types or returns another one is rejected by
-  `sdg validate` when the types of its fields are known, and otherwise stops the run.
+  `schemaloom validate` when the types of its fields are known, and otherwise stops the run.
 - It reads `faker` and `rule` fields only. `llm` text is written later, and fields of a related
   entity are not available.
 - A formula that fails on a row, such as a division by zero, stops the run and names the field.
@@ -353,10 +357,10 @@ quantity:  {generation_type: rule, rule: uniform, low: 1, high: 6, dtype: int, r
 reference: {generation_type: rule, rule: derived, from: [quantity]}
 ```
 
-register `reference` like this, then call `sdg.generate_dataset` in the same process:
+register `reference` like this, then call `schemaloom.generate_dataset` in the same process:
 
 ```python
-from sdg.generators import register_derivation
+from schemaloom.generators import register_derivation
 
 
 def derive_reference(row, from_fields, faker):
@@ -370,13 +374,14 @@ The function receives the partial row, the names listed in `from`, and a seeded 
 that Faker for anything random, so runs stay reproducible. Some limits to know about:
 
 - Registration is Python code, so the CLI and the web UI can only use `email`. For any other
-  name, `sdg validate` and the web UI show a warning, and `generate` stops before writing any row.
+  name, `schemaloom validate` and the web UI show a warning, and `generate` stops before writing
+  any row.
 - A name is registered once for every entity: two entities with a `reference` field share the
   function.
 - Declare `dtype` when the value is not text. Without it, the typed formats (`parquet`, `hf`,
   `sql`) treat the column as text, and a number stops a `parquet` or `hf` export. A function that
   returns another type than the declared one is reported as an error.
-- `register_derivation` lives in `sdg.generators`, outside the stable `sdg` surface.
+- `register_derivation` lives in `schemaloom.generators`, outside the stable `schemaloom` surface.
 
 #### `llm`
 
@@ -420,11 +425,11 @@ review_text:
 
 You never declare an order. It is resolved from the dependencies: entities topologically
 by their relations, and fields within an entity by what their context and `derived` rules
-reference. `sdg validate` prints both, and the web UI draws them.
+reference. `schemaloom validate` prints both, and the web UI draws them.
 
 ### Templates and examples
 
-Eight built-in templates ship with the package — `sdg` exports `list_templates`, the API
+Eight built-in templates ship with the package — `schemaloom` exports `list_templates`, the API
 serves them at `GET /schema/templates`, and the UI offers them as starting points. They
 are chosen to cover the DSL rather than any domain: a `!=` relation constraint, a purely
 structural schema with no LLM calls at all, a review anchored to its product, single-line

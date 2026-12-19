@@ -3,12 +3,12 @@
 Everything exported here is the stable surface; anything else is an implementation
 detail that may move. A one-shot generation is::
 
-    import sdg
+    import schemaloom
 
-    summary = sdg.generate_dataset(
+    summary = schemaloom.generate_dataset(
         "schema.yaml",
         "out",
-        **sdg.RunConfig(api_base="http://localhost:8080/v1").to_pipeline_kwargs(),
+        **schemaloom.RunConfig(api_base="http://localhost:8080/v1").to_pipeline_kwargs(),
     )
     print(summary.format_summary())
 
@@ -35,7 +35,7 @@ from .schema import (
 from .schema_init import SchemaDraftResult, SchemaInitConfig, draft_schema
 
 try:
-    __version__ = version("synthetic-data-generator")
+    __version__ = version("schemaloom")
 except PackageNotFoundError:  # source checkout without an install
     __version__ = "0.0.0.dev0"
 

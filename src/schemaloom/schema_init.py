@@ -1,21 +1,21 @@
 """Draft a schema from a natural-language description, with a self-correction loop.
 
-This module is to schema authoring what :mod:`sdg.pipeline` is to dataset generation: the
+This module is to schema authoring what :mod:`schemaloom.pipeline` is to dataset generation: the
 whole generate-validate-retry logic, and nothing else. No web framework, no run-lifecycle
 concerns, no HTTP — :func:`draft_schema` is callable from a test with a stub provider
-exactly as ``generate_dataset`` is, and :mod:`sdg.init_runs` wraps it for the API.
+exactly as ``generate_dataset`` is, and :mod:`schemaloom.init_runs` wraps it for the API.
 
 The loop, per attempt (up to :attr:`SchemaInitConfig.max_attempts`):
 
 1. Build a prompt: instructions + the **real** DSL catalog
-   (:func:`sdg.schema.dsl.dsl_catalog`, the same introspection ``GET /schema/dsl`` serves,
+   (:func:`schemaloom.schema.dsl.dsl_catalog`, the same introspection ``GET /schema/dsl`` serves,
    so the grammar shown to the model can never drift from the grammar the loader accepts)
-   + a few of the built-in templates (:func:`sdg.schema.templates.list_templates`) as
+   + a few of the built-in templates (:func:`schemaloom.schema.templates.list_templates`) as
    few-shot examples + the user's description.
 2. Call the provider once (a single freeform completion — this is not per-field generation,
-   so :class:`~sdg.generators.llm.SemanticGenerator`'s row/entity machinery does not apply).
+   so :class:`~schemaloom.generators.llm.SemanticGenerator`'s row/entity machinery does not apply).
 3. Strip any code fence, parse the YAML, and validate the result through
-   :func:`~sdg.schema.loader.load_schema_from_dict` — validation is *never* reimplemented
+   :func:`~schemaloom.schema.loader.load_schema_from_dict` — validation is *never* reimplemented
    here. An unparsable draft is a failure mode like any other, reported in the same
    structured error shape as a validation failure, and it costs an attempt.
 4. If invalid, the next attempt's prompt carries the previous draft **and** its structured
@@ -72,7 +72,7 @@ _FEW_SHOT_TEMPLATES = ("emails", "iot_sensors", "tech_support", "ecommerce_order
 class SchemaInitConfig(BaseModel):
     """What one schema-drafting run needs, and nothing more.
 
-    Deliberately *not* :class:`~sdg.generators.llm.LLMGenerationConfig`: that config is
+    Deliberately *not* :class:`~schemaloom.generators.llm.LLMGenerationConfig`: that config is
     scoped to per-field generation, and its retry/fallback semantics (retry a provider,
     then fall back to the next endpoint, escalating temperature per curation regeneration)
     describe a different problem from this one. Here a "retry" means *re-prompting the same
@@ -109,14 +109,14 @@ class SchemaDraftResult:
     """The outcome of a :func:`draft_schema` loop.
 
     Attributes:
-        valid: Whether ``schema`` passed :func:`~sdg.schema.loader.load_schema_from_dict`.
+        valid: Whether ``schema`` passed :func:`~schemaloom.schema.loader.load_schema_from_dict`.
         schema: The final draft's raw YAML **text** — whatever the loop was holding when it
             stopped, valid or not. An exhausted loop returns its last (invalid) draft here
             rather than throwing it away, so the user can see and fix it. Empty only if the
             provider returned nothing at all.
         attempts_used: How many drafts were produced (``1`` when the first one validated).
         errors: The final draft's structured validation errors, in the shape
-            :attr:`~sdg.schema.loader.SchemaValidationError.errors` defines (``entity``,
+            :attr:`~schemaloom.schema.loader.SchemaValidationError.errors` defines (``entity``,
             ``field``, ``key``, ``message``, ``type``, ``input``, ``ctx``). Empty when
             ``valid``.
     """
@@ -139,7 +139,7 @@ async def draft_schema(
     Args:
         description: The user's natural-language description of the dataset they want.
         config: Provider, model, temperature, attempt budget, and request timeout.
-        provider: The :class:`~sdg.generators.llm.LLMProvider` to call. Defaults to the
+        provider: The :class:`~schemaloom.generators.llm.LLMProvider` to call. Defaults to the
             litellm-backed provider; tests inject a stub here.
         progress: Optional emitter called with one :data:`EVENT_ATTEMPT_STARTED` event as
             each attempt begins and one :data:`EVENT_ATTEMPT_RESULT` event as it is judged.
@@ -231,7 +231,7 @@ def validate_draft(draft: str) -> list[dict[str, Any]]:
 
     Unparsable YAML is treated as its own failure mode rather than an exception: it is
     reported as a single location-free record in the exact shape
-    :mod:`sdg.schema.loader` already uses for a parse error, so the retry prompt handles a
+    :mod:`schemaloom.schema.loader` already uses for a parse error, so the retry prompt handles a
     syntax error and a semantic error through one code path.
 
     Args:

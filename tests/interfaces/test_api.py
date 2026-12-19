@@ -1,4 +1,4 @@
-"""Tests for the FastAPI run-lifecycle surface (:mod:`sdg.interfaces.api`).
+"""Tests for the FastAPI run-lifecycle surface (:mod:`schemaloom.interfaces.api`).
 
 In-process via ``TestClient``; the module-global ``RunManager`` is replaced per test with
 one backed by a fake pipeline, so the full HTTP boundary runs without generation cost.
@@ -14,9 +14,9 @@ from typing import Any, Callable
 import pytest
 from fastapi.testclient import TestClient
 
-import sdg.interfaces.api as api_module
-from sdg.pipeline import EVENT_BATCH_PROGRESS, GenerationSummary, ProgressEvent
-from sdg.runs import RunManager
+import schemaloom.interfaces.api as api_module
+from schemaloom.pipeline import EVENT_BATCH_PROGRESS, GenerationSummary, ProgressEvent
+from schemaloom.runs import RunManager
 
 _MINI_SCHEMA: dict[str, Any] = {
     "name": "mini",

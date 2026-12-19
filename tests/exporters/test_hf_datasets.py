@@ -10,10 +10,10 @@ from pathlib import Path
 import datasets
 import pytest
 
-from sdg.exporters.hf_datasets import HFExporter
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema_from_dict
-from sdg.schema.types import derive_types
+from schemaloom.exporters.hf_datasets import HFExporter
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema_from_dict
+from schemaloom.schema.types import derive_types
 
 try:  # keep test output clean; the API name has varied across datasets versions
     datasets.disable_progress_bars()

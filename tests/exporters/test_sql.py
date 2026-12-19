@@ -7,10 +7,10 @@ from pathlib import Path
 
 from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 
-from sdg.exporters.sql import SQLExporter
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema_from_dict
-from sdg.schema.types import derive_types
+from schemaloom.exporters.sql import SQLExporter
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema_from_dict
+from schemaloom.schema.types import derive_types
 
 _SCHEMA = {
     "name": "s",

@@ -18,19 +18,19 @@ import numpy as np
 import pytest
 import yaml
 
-from sdg.curation.consistency import ConsistencyChecker, ConsistencyResult
-from sdg.curation.dedup import SemanticDeduplicator
-from sdg.curation.diversity import DiversityAnalyzer
-from sdg.generators import llm as llm_module
-from sdg.generators.llm import LLMGenerationConfig
-from sdg.generators.structural import StructuralGenerator
-from sdg.pipeline import (
+from schemaloom.curation.consistency import ConsistencyChecker, ConsistencyResult
+from schemaloom.curation.dedup import SemanticDeduplicator
+from schemaloom.curation.diversity import DiversityAnalyzer
+from schemaloom.generators import llm as llm_module
+from schemaloom.generators.llm import LLMGenerationConfig
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.pipeline import (
     EVENT_CURATION_DEGRADED,
     GenerationSummary,
     ProgressEvent,
     generate_dataset,
 )
-from sdg.schema.loader import load_schema
+from schemaloom.schema.loader import load_schema
 
 _SEED = 7
 
@@ -417,7 +417,7 @@ class _RecordingPlausibilityChecker:
         self.bodies: list[Any] = []
 
     async def check(self, entity, rows, *, start_index: int = 0):
-        from sdg.curation.plausibility import PlausibilityFinding
+        from schemaloom.curation.plausibility import PlausibilityFinding
 
         self.seen.append((entity, start_index, tuple(rows[0]) if rows else ()))
         if entity == "post":
@@ -655,7 +655,7 @@ def test_a_rejected_value_is_logged_at_info_with_its_reason(tmp_path: Path, capl
     """A run that discards rows must say why; passes stay at DEBUG so INFO stays readable."""
     schema_path = _write_schema(tmp_path)
 
-    with caplog.at_level(logging.INFO, logger="sdg.pipeline"):
+    with caplog.at_level(logging.INFO, logger="schemaloom.pipeline"):
         generate_dataset(
             schema_path,
             tmp_path / "out",
@@ -681,7 +681,7 @@ def test_a_condition_that_matches_no_row_is_named_not_left_as_a_zero(
     path = tmp_path / "never.yaml"
     path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
 
-    with caplog.at_level(logging.WARNING, logger="sdg.pipeline"):
+    with caplog.at_level(logging.WARNING, logger="schemaloom.pipeline"):
         summary = generate_dataset(
             path,
             tmp_path / "out",
@@ -721,13 +721,13 @@ def _run_with_default_curation(
 def test_without_the_extra_a_run_works_and_says_it_is_degraded(
     tmp_path: Path, without_embeddings: None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    with caplog.at_level(logging.WARNING, logger="sdg.pipeline"):
+    with caplog.at_level(logging.WARNING, logger="schemaloom.pipeline"):
         summary, events = _run_with_default_curation(tmp_path, EchoProvider())
 
     assert summary.rows_per_entity == {"user": 5, "post": 8}
     assert summary.similarity_method == "lexical"
     assert "WARNING: degraded curation" in summary.format_summary()
-    assert "synthetic-data-generator[embeddings]" in summary.format_summary()
+    assert "schemaloom[embeddings]" in summary.format_summary()
     assert "degraded curation" in caplog.text
     # First event of the run, so a client knows before it sees any row.
     assert events[0].event_type == EVENT_CURATION_DEGRADED

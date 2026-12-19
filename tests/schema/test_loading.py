@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sdg.schema import (
+from schemaloom.schema import (
     CategoricalRule,
     DatetimeRule,
     FakerField,
@@ -143,7 +143,7 @@ def test_yaml_and_json_load_to_identical_models(tmp_path: Path) -> None:
 def test_unsupported_extension_rejected(tmp_path: Path) -> None:
     bad = tmp_path / "schema.txt"
     bad.write_text("name: x", encoding="utf-8")
-    from sdg.schema import SchemaValidationError
+    from schemaloom.schema import SchemaValidationError
 
     with pytest.raises(SchemaValidationError) as exc:
         load_schema(bad)

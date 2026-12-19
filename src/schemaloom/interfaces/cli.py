@@ -1,13 +1,14 @@
 """Command-line interface: a thin typer wrapper over the same pipeline.
 
-Flags are collected into the shared :class:`~sdg.config.RunConfig` — the same object the
+Flags are collected into the shared :class:`~schemaloom.config.RunConfig` — the same object the
 REST layer and the library build — so the three interfaces express exactly the same run.
 
-Three commands: ``sdg init <description>`` drafts a schema with an LLM; ``sdg validate
-<schema_path>`` only loads and validates a schema, reporting its generation order; ``sdg
-generate <schema_path>`` runs the full pipeline and writes the dataset. ``init`` and
-``generate`` reuse the library's INFO logging (``--quiet``/``--verbose`` shift the level). CLI-boundary failures print one clean line and exit non-zero; ``--debug``
-re-raises the traceback.
+Three commands: ``schemaloom init <description>`` drafts a schema with an LLM; ``schemaloom
+validate <schema_path>`` only loads and validates a schema, reporting its generation order;
+``schemaloom generate <schema_path>`` runs the full pipeline and writes the dataset. ``init``
+and ``generate`` reuse the library's INFO logging (``--quiet``/``--verbose`` shift the level).
+CLI-boundary failures print one clean line and exit non-zero; ``--debug`` re-raises the
+traceback.
 
 Secrets: never reads, prints, or accepts provider API keys; ``litellm`` reads credentials
 from its standard environment variables downstream.
@@ -32,13 +33,13 @@ from ..schema.models import Schema
 from ..schema_init import SchemaInitConfig, draft_schema, format_draft_error
 
 app = typer.Typer(
-    name="sdg",
+    name="schemaloom",
     help="Domain-agnostic synthetic dataset generator.",
     no_args_is_help=True,
     add_completion=False,
 )
 
-_LOG_HANDLER_NAME = "sdg-cli"
+_LOG_HANDLER_NAME = "schemaloom-cli"
 
 
 class Provider(str, Enum):
@@ -62,7 +63,7 @@ class OutputFormat(str, Enum):
 
 
 def _configure_logging(*, quiet: bool, verbose: bool) -> None:
-    """Route the pipeline's ``sdg`` logging to stderr at the requested level.
+    """Route the pipeline's ``schemaloom`` logging to stderr at the requested level.
 
     The handler is named and de-duplicated so repeated in-process invocations do not stack
     handlers.
@@ -78,7 +79,7 @@ def _configure_logging(*, quiet: bool, verbose: bool) -> None:
     else:
         level = logging.INFO
 
-    logger = logging.getLogger("sdg")
+    logger = logging.getLogger("schemaloom")
     logger.setLevel(level)
     logger.propagate = False
     logger.handlers = [h for h in logger.handlers if h.name != _LOG_HANDLER_NAME]
@@ -200,7 +201,7 @@ def init(
             typer.secho(f"The last draft is in {output}.", err=True)
         raise typer.Exit(code=1)
     typer.secho(f"Schema written to {output}.", fg=typer.colors.GREEN)
-    typer.echo(f"Check it with: sdg validate {output}")
+    typer.echo(f"Check it with: schemaloom validate {output}")
 
 
 @app.command()

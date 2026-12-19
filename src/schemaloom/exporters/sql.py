@@ -1,6 +1,6 @@
 """SQL exporter: one table per entity in any SQLAlchemy-supported database.
 
-Column types come from the schema-derived :class:`~sdg.schema.types.ColumnType` map, not
+Column types come from the schema-derived :class:`~schemaloom.schema.types.ColumnType` map, not
 inferred per batch, so a run's tables have the schema's shape. Each batch is one committed
 multi-row ``INSERT``; nothing beyond the current batch is held in memory.
 

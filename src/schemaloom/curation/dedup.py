@@ -3,7 +3,7 @@
 Catches near-identical free text that exact matching misses, via cosine similarity.
 Similarity is compared only within the same ``(entity, field)`` (unrelated fields must
 not cross-suppress). The embedding model is injected (default: ``sentence-transformers``
-``all-MiniLM-L6-v2``, or :mod:`sdg.curation.lexical` when the ``embeddings`` extra is not
+``all-MiniLM-L6-v2``, or :mod:`schemaloom.curation.lexical` when the ``embeddings`` extra is not
 installed; tests use a stub).
 
 Each new value is compared against every prior accepted value for its ``(entity, field)``
@@ -107,7 +107,7 @@ def default_embedding_model(model_name: str = _DEFAULT_MODEL_NAME) -> EmbeddingM
     Returns:
         An :class:`EmbeddingModel` that loads the underlying weights on first encode, the
         same instance for every caller while one of them still holds it, or a
-        :class:`~sdg.curation.lexical.LexicalModel` when ``sentence-transformers`` is not
+        :class:`~schemaloom.curation.lexical.LexicalModel` when ``sentence-transformers`` is not
         installed. An installed but broken package still raises on first encode: that is a
         fault to fix, not a choice to fall back from.
     """

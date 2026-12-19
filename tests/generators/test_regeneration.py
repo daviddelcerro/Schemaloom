@@ -14,12 +14,12 @@ from typing import Any
 import numpy as np
 import yaml
 
-from sdg.curation.dedup import SemanticDeduplicator
-from sdg.curation.diversity import DiversityAnalyzer
-from sdg.generators.llm import LLMGenerationConfig, SemanticGenerator
-from sdg.generators.structural import StructuralGenerator
-from sdg.pipeline import generate_dataset
-from sdg.schema import load_schema_from_dict
+from schemaloom.curation.dedup import SemanticDeduplicator
+from schemaloom.curation.diversity import DiversityAnalyzer
+from schemaloom.generators.llm import LLMGenerationConfig, SemanticGenerator
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.pipeline import generate_dataset
+from schemaloom.schema import load_schema_from_dict
 
 # ---------------------------------------------------------------------------
 # Test doubles

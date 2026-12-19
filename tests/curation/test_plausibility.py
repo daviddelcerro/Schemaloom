@@ -8,13 +8,13 @@ from typing import Any
 
 import pytest
 
-from sdg.curation.plausibility import (
+from schemaloom.curation.plausibility import (
     LLMPlausibilityChecker,
     PlausibilityFinding,
     build_prompt,
     parse_findings,
 )
-from sdg.generators.llm import LLMGenerationConfig
+from schemaloom.generators.llm import LLMGenerationConfig
 
 _ROWS = [
     {

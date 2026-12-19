@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from sdg.generators.endpoint import API_BASE_ENV_VARS
-from sdg.generators.llm import (
+from schemaloom.generators.endpoint import API_BASE_ENV_VARS
+from schemaloom.generators.llm import (
     _FIELD_GENERATION_SYSTEM_PROMPT,
     FieldGenerationError,
     LiteLLMProvider,
@@ -17,8 +17,8 @@ from sdg.generators.llm import (
     ProviderSpec,
     SemanticGenerator,
 )
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema_from_dict
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema_from_dict
 
 # ---------------------------------------------------------------------------
 # Test doubles

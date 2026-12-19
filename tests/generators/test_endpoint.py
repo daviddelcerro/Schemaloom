@@ -1,10 +1,10 @@
-"""Tests for :mod:`sdg.generators.endpoint` — where LLM calls are allowed to go."""
+"""Tests for :mod:`schemaloom.generators.endpoint` — where LLM calls are allowed to go."""
 
 from __future__ import annotations
 
 import pytest
 
-from sdg.generators.endpoint import (
+from schemaloom.generators.endpoint import (
     API_BASE_ENV_VARS,
     DEFAULT_MODEL,
     DEFAULT_PROVIDER,

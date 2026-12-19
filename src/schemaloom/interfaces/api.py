@@ -1,8 +1,8 @@
 """FastAPI application: REST endpoints + SSE progress streaming over the run lifecycle.
 
-A thin adapter over :mod:`sdg.runs` (and :mod:`sdg.init_runs`): it maps request bodies onto
-the same :class:`~sdg.runs.RunConfig` the CLI/library express, starts runs through a
-process-wide manager, and exposes their state, SSE progress stream, cancellation, output
+A thin adapter over :mod:`schemaloom.runs` (and :mod:`schemaloom.init_runs`): it maps request
+bodies onto the same :class:`~schemaloom.runs.RunConfig` the CLI/library express, starts runs
+through a process-wide manager, and exposes their state, SSE progress stream, cancellation, output
 files, the schema DSL catalog and templates, and schema-drafting runs. It reimplements no
 generation, curation, or run logic.
 
@@ -42,7 +42,7 @@ from ..schema_init import SchemaInitConfig
 from .cli import OutputFormat, Provider
 
 app = FastAPI(
-    title="Synthetic Data Generator",
+    title="Schemaloom",
     summary="Start, observe, and cancel synthetic-dataset generation runs.",
 )
 
@@ -59,7 +59,7 @@ app.add_middleware(
 # Runs live in memory for this process's lifetime; one manager backs every request.
 manager = RunManager()
 
-# Schema-drafting runs have their own manager (see sdg.init_runs).
+# Schema-drafting runs have their own manager (see schemaloom.init_runs).
 init_manager = InitRunManager()
 
 
@@ -67,7 +67,7 @@ class CreateRunRequest(BaseModel):
     """Body for ``POST /runs``.
 
     Exactly one schema source must be given (``schema`` inline or ``schema_path`` on the
-    server); the rest map onto :class:`~sdg.runs.RunConfig`. No API-key field.
+    server); the rest map onto :class:`~schemaloom.runs.RunConfig`. No API-key field.
 
     Attributes:
         inline_schema: Inline schema (parsed mapping or raw YAML/JSON string); JSON key
@@ -164,7 +164,7 @@ def _parse_inline_schema(inline_schema: Union[dict[str, Any], str, None]) -> Any
 def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
     """Build the success payload for ``POST /validate`` from a validated schema.
 
-    Mirrors ``sdg validate`` and adds per-field ``generation_type`` and per-entity relations
+    Mirrors ``schemaloom validate`` and adds per-field ``generation_type`` and per-entity relations
     for the dependency-graph view.
 
     Args:
@@ -226,7 +226,7 @@ async def get_dsl_catalog() -> dict[str, Any]:
     """Return a catalog of the schema DSL, introspected from the real field models.
 
     Per discriminator tag: its fields with rendered type, requiredness, and description, plus
-    the relation-constraint grammar. A memoised pass-through to :mod:`sdg.schema.dsl` (shared
+    the relation-constraint grammar. A memoised pass-through to :mod:`schemaloom.schema.dsl` (shared
     with the schema-drafting prompt).
     """
     return dsl_catalog()
@@ -236,7 +236,7 @@ async def get_dsl_catalog() -> dict[str, Any]:
 async def get_schema_templates() -> list[dict[str, Any]]:
     """Return the built-in schema templates: ``name``, ``description``, and YAML ``content``.
 
-    A memoised pass-through to :func:`sdg.schema.templates.list_templates`.
+    A memoised pass-through to :func:`schemaloom.schema.templates.list_templates`.
     """
     return list_templates()
 
@@ -358,7 +358,7 @@ def _resolve_schema_path(request: CreateRunRequest) -> str:
 
     # Dump as YAML, not JSON: safe_load turns unquoted dates into date objects json can't
     # serialise, and this matches how a real schema file is loaded downstream.
-    fd, path = tempfile.mkstemp(suffix=".yaml", prefix="sdg-schema-")
+    fd, path = tempfile.mkstemp(suffix=".yaml", prefix="schemaloom-schema-")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         yaml.safe_dump(data, handle)
     return path

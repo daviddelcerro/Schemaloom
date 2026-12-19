@@ -1,4 +1,4 @@
-"""Tests for the framework-agnostic run lifecycle (:mod:`sdg.runs`).
+"""Tests for the framework-agnostic run lifecycle (:mod:`schemaloom.runs`).
 
 The pipeline is replaced by an in-process :class:`_FakePipeline` that emits real progress
 events, honours ``cancel_check``, and returns a genuine summary.
@@ -12,14 +12,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from sdg.pipeline import (
+from schemaloom.pipeline import (
     EVENT_BATCH_PROGRESS,
     EVENT_CURATION_DEGRADED,
     EVENT_ROW_CURATED,
     GenerationSummary,
     ProgressEvent,
 )
-from sdg.runs import RunConfig, RunEventType, RunManager, RunStatus
+from schemaloom.runs import RunConfig, RunEventType, RunManager, RunStatus
 
 
 def _summary(output_dir: Path, requested: int, delivered: int) -> GenerationSummary:

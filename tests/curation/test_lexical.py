@@ -1,12 +1,12 @@
-"""Unit tests for the lexical similarity fallback (:mod:`sdg.curation.lexical`)."""
+"""Unit tests for the lexical similarity fallback (:mod:`schemaloom.curation.lexical`)."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from sdg.curation.dedup import EmbeddingModel
-from sdg.curation.lexical import LEXICAL_DEDUP_THRESHOLD, LexicalModel, normalize_text
+from schemaloom.curation.dedup import EmbeddingModel
+from schemaloom.curation.lexical import LEXICAL_DEDUP_THRESHOLD, LexicalModel, normalize_text
 
 
 def _cosine(first: str, second: str) -> float:

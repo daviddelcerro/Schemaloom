@@ -139,7 +139,7 @@ def missing_derivations(schema: Schema) -> list[dict[str, str]]:
                 f"{', '.join(sorted(_DERIVATIONS))}), so it cannot be generated. Replace 'from' "
                 "with a 'formula' over fields of the same row, such as 'price * quantity', or "
                 "generate from Python after calling "
-                f"sdg.generators.register_derivation({fname!r}, fn)"
+                f"schemaloom.generators.register_derivation({fname!r}, fn)"
             ),
         }
         for ename, entity in schema.entities.items()

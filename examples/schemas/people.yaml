@@ -2,7 +2,7 @@ name: people
 seed: 42
 
 # A purely structural schema (no llm fields): it generates fully offline, with no
-# LLM provider or API key required. Handy as a first `sdg generate` run.
+# LLM provider or API key required. Handy as a first `schemaloom generate` run.
 entities:
   person:
     count: 10

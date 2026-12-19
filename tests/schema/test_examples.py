@@ -1,6 +1,6 @@
 """Every shipped example schema still loads, resolves and generates.
 
-The `generated/` examples are verbatim `sdg init` drafts that exposed the defects analysed
+The `generated/` examples are verbatim `schemaloom init` drafts that exposed the defects analysed
 in ``docs/``; keeping them under test means a later change to the DSL, the loader or the
 generators is checked against the exact schemas that produced those findings, offline and
 without a provider (structural generation only — ``llm`` fields stay ``None``).
@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema
-from sdg.schema.types import derive_types
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema
+from schemaloom.schema.types import derive_types
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples" / "schemas"
 EXAMPLE_PATHS = sorted(EXAMPLES_DIR.rglob("*.yaml"))

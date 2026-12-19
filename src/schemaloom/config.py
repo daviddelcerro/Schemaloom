@@ -2,7 +2,7 @@
 
 One :class:`RunConfig` describes a run; the CLI, the library and the REST layer all build
 one and hand :meth:`RunConfig.to_pipeline_kwargs` to
-:func:`sdg.pipeline.generate_dataset`. That single mapping is what keeps the three
+:func:`schemaloom.pipeline.generate_dataset`. That single mapping is what keeps the three
 interfaces from drifting: a knob added here is available to all of them, and one that
 cannot be expressed here belongs nowhere.
 
@@ -22,7 +22,7 @@ DEFAULT_BATCH_SIZE = 50
 
 @dataclass
 class RunConfig:
-    """The knobs a single run maps onto :func:`sdg.pipeline.generate_dataset`.
+    """The knobs a single run maps onto :func:`schemaloom.pipeline.generate_dataset`.
 
     Attributes:
         seed: Structural-generation seed override; ``None`` keeps the schema's seed.

@@ -1,7 +1,7 @@
 """Throwaway manual smoke test for the minimal generation pipeline.
 
-This is not the CLI (see ``sdg.interfaces.cli``); it is a
-hand-run script to exercise :func:`sdg.pipeline.generate_dataset` end to end against
+This is not the CLI (see ``schemaloom.interfaces.cli``); it is a
+hand-run script to exercise :func:`schemaloom.pipeline.generate_dataset` end to end against
 a real provider and eyeball the output.
 
 The default is Qwen4-35B-A3B on a self-hosted OpenAI-compatible server: set
@@ -22,9 +22,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from sdg.generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER
-from sdg.generators.llm import LLMGenerationConfig
-from sdg.pipeline import generate_dataset
+from schemaloom.generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER
+from schemaloom.generators.llm import LLMGenerationConfig
+from schemaloom.pipeline import generate_dataset
 
 # One-line provider swap: change provider/model here.
 PROVIDER_CONFIG = LLMGenerationConfig(

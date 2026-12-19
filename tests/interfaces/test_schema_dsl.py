@@ -1,4 +1,4 @@
-"""Tests for the ``GET /schema/dsl`` DSL-catalog endpoint (:mod:`sdg.interfaces.api`).
+"""Tests for the ``GET /schema/dsl`` DSL-catalog endpoint (:mod:`schemaloom.interfaces.api`).
 
 The endpoint introspects the real field models, so these tests assert the response
 reflects those models by construction (they fail if a rule type drifts from the catalog).
@@ -10,8 +10,8 @@ from typing import Any, get_args
 
 from fastapi.testclient import TestClient
 
-import sdg.interfaces.api as api_module
-from sdg.schema.models import FieldDef
+import schemaloom.interfaces.api as api_module
+from schemaloom.schema.models import FieldDef
 
 
 def _catalog() -> dict[str, Any]:

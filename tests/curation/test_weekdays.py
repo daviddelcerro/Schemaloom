@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from sdg.curation.weekdays import weekday_errors
+from schemaloom.curation.weekdays import weekday_errors
 
 _REFERENCE = date(2024, 1, 11)  # a Thursday
 

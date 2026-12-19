@@ -1,4 +1,4 @@
-"""Tests for :class:`sdg.config.RunConfig` — the config surface every interface shares."""
+"""Tests for :class:`schemaloom.config.RunConfig` — the config surface every interface shares."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import inspect
 
 import pytest
 
-from sdg.config import RunConfig
-from sdg.pipeline import generate_dataset
+from schemaloom.config import RunConfig
+from schemaloom.pipeline import generate_dataset
 
 
 def test_pipeline_kwargs_carry_every_knob() -> None:

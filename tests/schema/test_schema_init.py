@@ -1,6 +1,6 @@
-"""Tests for the schema self-correction loop (:mod:`sdg.schema_init`).
+"""Tests for the schema self-correction loop (:mod:`schemaloom.schema_init`).
 
-No network and no provider: a stub :class:`~sdg.generators.llm.LLMProvider` returns canned
+No network and no provider: a stub :class:`~schemaloom.generators.llm.LLMProvider` returns canned
 drafts and records the prompts it was given, so the tests can assert on *what the loop said
 to the model* — which is the whole substance of the feature. Coroutines are driven with
 :func:`asyncio.run` (the project depends on no pytest-asyncio plugin), matching the
@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from sdg._events import ProgressEvent
-from sdg.schema.formula import FUNCTIONS
-from sdg.schema_init import (
+from schemaloom._events import ProgressEvent
+from schemaloom.schema.formula import FUNCTIONS
+from schemaloom.schema_init import (
     EVENT_ATTEMPT_RESULT,
     EVENT_ATTEMPT_STARTED,
     SchemaDraftResult,

@@ -1,13 +1,13 @@
 """Init-run lifecycle: async schema-drafting jobs, state, progress events.
 
-The sibling of :mod:`sdg.runs` for the other long-running job — drafting a schema from a
-description (:func:`sdg.schema_init.draft_schema`). Deliberately not the same manager: a
-:class:`~sdg.runs.Run` carries output files and row counts that mean nothing for a draft.
+The sibling of :mod:`schemaloom.runs` for the other long-running job — drafting a schema from a
+description (:func:`schemaloom.schema_init.draft_schema`). Deliberately not the same manager: a
+:class:`~schemaloom.runs.Run` carries output files and row counts that mean nothing for a draft.
 
 - :class:`InitRunManager` holds init runs in memory, per process (same persistence non-goal).
 - The drafting loop is already a coroutine, so it runs directly on the event loop with no
   worker thread.
-- Progress fans out through the shared :class:`~sdg._events.EventBus`, one queue per
+- Progress fans out through the shared :class:`~schemaloom._events.EventBus`, one queue per
   subscriber, ending with the terminal :data:`InitEventType.INIT_COMPLETED`.
 - Every event is also retained and replayed to each new subscriber, since the loop starts
   the instant the run is created and the event count is small and bounded
@@ -74,7 +74,7 @@ class InitEventType(str, Enum):
 
 @dataclass(frozen=True)
 class InitEvent:
-    """One progress or lifecycle event for an init run (mirrors :class:`sdg.runs.RunEvent`).
+    """One progress or lifecycle event for an init run (mirrors :class:`schemaloom.runs.RunEvent`).
 
     Attributes:
         event_type: The event kind.
@@ -107,7 +107,7 @@ class InitRun:
         created_at: When the run was registered.
         started_at: When execution began (``None`` until running).
         finished_at: When execution ended (``None`` until terminal).
-        result: The loop's :class:`~sdg.schema_init.SchemaDraftResult`; present on every
+        result: The loop's :class:`~schemaloom.schema_init.SchemaDraftResult`; present on every
             ``completed`` run, including one that never reached a valid schema.
         error: The crash message when ``status`` is ``failed``; otherwise ``None``.
     """
@@ -135,7 +135,7 @@ class InitRunManager:
 
         Args:
             drafter: The coroutine each run awaits. Defaults to
-                :func:`sdg.schema_init.draft_schema`; tests inject a stub.
+                :func:`schemaloom.schema_init.draft_schema`; tests inject a stub.
         """
         self._drafter = drafter
         self._runs: dict[str, InitRun] = {}
@@ -191,7 +191,7 @@ class InitRunManager:
     async def subscribe(self, init_id: str) -> AsyncIterator[InitEvent]:
         """Yield an init run's complete event stream, from its first event.
 
-        Unlike :meth:`sdg.runs.RunManager.subscribe`, this replays already-published events
+        Unlike :meth:`schemaloom.runs.RunManager.subscribe`, this replays already-published events
         before following live, since the loop starts before a subscriber can arrive. Each
         call gets its own queue; the stream always ends after the terminal
         :data:`InitEventType.INIT_COMPLETED`, even for an already-finished run.

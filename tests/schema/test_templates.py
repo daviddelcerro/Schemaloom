@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from sdg.schema import list_templates, load_schema, load_schema_from_dict
+from schemaloom.schema import list_templates, load_schema, load_schema_from_dict
 
 EXPECTED_NAMES = [
     "emails",
@@ -71,7 +71,7 @@ def test_spanish_templates_declare_the_locale_once_at_schema_level(name: str) ->
 
 def test_spanish_templates_generate_spanish_values() -> None:
     """A locale nobody applies is a locale that does nothing — check it reaches the data."""
-    from sdg.generators.structural import StructuralGenerator
+    from schemaloom.generators.structural import StructuralGenerator
 
     template = next(e for e in list_templates() if e["name"] == "soporte_tecnico")
     schema = load_schema_from_dict(yaml.safe_load(template["content"]))

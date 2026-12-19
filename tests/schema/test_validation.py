@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from sdg.schema import SchemaValidationError, load_schema_from_dict
+from schemaloom.schema import SchemaValidationError, load_schema_from_dict
 
 
 def _base() -> dict:

@@ -2,13 +2,13 @@
 
 The single framework-agnostic home for running and observing a generation; the FastAPI
 layer is a thin adapter over it, and the CLI/library drive the same
-:func:`sdg.pipeline.generate_dataset` synchronously.
+:func:`schemaloom.pipeline.generate_dataset` synchronously.
 
 - :class:`RunManager` holds runs in memory, per process (cross-restart persistence is an
   explicit non-goal; see ``docs/decisions.md``).
 - A run executes as an :mod:`asyncio` task; the synchronous pipeline runs in a worker thread
   via :func:`asyncio.to_thread` while the coroutine owns lifecycle transitions.
-- Progress fans out through a per-run :class:`~sdg._events.EventBus`, one queue per
+- Progress fans out through a per-run :class:`~schemaloom._events.EventBus`, one queue per
   subscriber, each stream terminated by a final :data:`RunEventType.RUN_COMPLETED`.
 - Cancellation is graceful: a flag the pipeline polls between batches; the summary then
   reflects partial (delivered-so-far) counts.
@@ -129,7 +129,7 @@ class Run:
         started_at: When execution began (``None`` until running).
         finished_at: When execution ended (``None`` until terminal).
         output_dir: Directory the run's exports are written to (``None`` until running).
-        summary: The pipeline's :class:`~sdg.pipeline.GenerationSummary`; on cancellation it
+        summary: The pipeline's :class:`~schemaloom.pipeline.GenerationSummary`; on cancellation it
             holds the partial counts.
         error: The failure message when ``status`` is ``failed``; otherwise ``None``.
     """
@@ -163,15 +163,15 @@ class RunManager:
 
         Args:
             pipeline_runner: The callable each run executes. Defaults to
-                :func:`sdg.pipeline.generate_dataset`; tests inject a stub.
+                :func:`schemaloom.pipeline.generate_dataset`; tests inject a stub.
             output_root: Base directory for each run's ``<run_id>`` output subdirectory.
-                Defaults to ``sdg-runs`` in the system temp directory.
+                Defaults to ``schemaloom-runs`` in the system temp directory.
         """
         self._pipeline_runner = pipeline_runner
         self._output_root = (
             Path(output_root)
             if output_root is not None
-            else Path(tempfile.gettempdir()) / "sdg-runs"
+            else Path(tempfile.gettempdir()) / "schemaloom-runs"
         )
         self._runs: dict[str, Run] = {}
         self._buses: dict[str, EventBus[RunEvent]] = {}

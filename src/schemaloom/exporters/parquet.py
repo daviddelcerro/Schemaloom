@@ -1,6 +1,6 @@
 """Parquet exporter: one ``.parquet`` file per entity, a row group per batch.
 
-The Arrow schema comes from the schema-derived :class:`~sdg.schema.types.ColumnType` map,
+The Arrow schema comes from the schema-derived :class:`~schemaloom.schema.types.ColumnType` map,
 not inferred from data: a ``ParquetWriter`` fixes its schema up front and every row group
 must conform. Each entity's writer opens lazily on first write; each ``write`` appends one
 row group, so nothing beyond the current batch is held in memory.

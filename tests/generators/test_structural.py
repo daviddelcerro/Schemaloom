@@ -8,15 +8,15 @@ from datetime import datetime
 import numpy as np
 import pytest
 
-from sdg.generators import structural
-from sdg.generators.structural import (
+from schemaloom.generators import structural
+from schemaloom.generators.structural import (
     StructuralGenerator,
     UnknownDerivationError,
     UnknownProviderError,
     UnsatisfiableConstraintError,
     register_derivation,
 )
-from sdg.schema import load_schema_from_dict
+from schemaloom.schema import load_schema_from_dict
 
 # ---------------------------------------------------------------------------
 # Schema builders
@@ -470,7 +470,7 @@ def test_unknown_derivation_fails_at_construction():
     message = str(excinfo.value)
     assert "'person'" in message and "'unregistered_kind'" in message
     assert "registered: email" in message
-    assert "sdg.generators.register_derivation('unregistered_kind', fn)" in message
+    assert "schemaloom.generators.register_derivation('unregistered_kind', fn)" in message
 
 
 def test_schema_locale_applies_to_every_faker_field():

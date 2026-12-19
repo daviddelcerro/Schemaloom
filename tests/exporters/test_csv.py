@@ -6,7 +6,7 @@ import csv
 from datetime import date, datetime
 from pathlib import Path
 
-from sdg.exporters.csv import CsvExporter
+from schemaloom.exporters.csv import CsvExporter
 
 
 def _read(path: Path) -> tuple[list[str], list[dict]]:

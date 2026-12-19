@@ -14,11 +14,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-import sdg.interfaces.api as api_module
-from sdg._events import ProgressEvent
-from sdg.init_runs import InitRunManager
-from sdg.schema.templates import list_templates
-from sdg.schema_init import (
+import schemaloom.interfaces.api as api_module
+from schemaloom._events import ProgressEvent
+from schemaloom.init_runs import InitRunManager
+from schemaloom.schema.templates import list_templates
+from schemaloom.schema_init import (
     EVENT_ATTEMPT_RESULT,
     EVENT_ATTEMPT_STARTED,
     SchemaDraftResult,

@@ -1,4 +1,4 @@
-"""Tests for the ``formula`` language of derived fields (:mod:`sdg.schema.formula`)."""
+"""Tests for the ``formula`` language of derived fields (:mod:`schemaloom.schema.formula`)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from sdg.schema import SchemaValidationError, load_schema_from_dict
-from sdg.schema.formula import Formula, FormulaError, FormulaTypeError
+from schemaloom.schema import SchemaValidationError, load_schema_from_dict
+from schemaloom.schema.formula import Formula, FormulaError, FormulaTypeError
 
 _ROW = {"price": 2.5, "qty": 4, "name": "Ana", "status": "open", "at": datetime(2024, 1, 30)}
 

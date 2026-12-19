@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from sdg.curation.diversity import DiversityAnalyzer
+from schemaloom.curation.diversity import DiversityAnalyzer
 
 
 class DictEmbeddingModel:

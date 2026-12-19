@@ -6,8 +6,8 @@ from datetime import date, datetime
 
 import pytest
 
-from sdg.generators.context import PromptContextError, build_prompt
-from sdg.schema.models import LLMField
+from schemaloom.generators.context import PromptContextError, build_prompt
+from schemaloom.schema.models import LLMField
 
 
 def _llm_field(prompt: str, context: list[str]) -> LLMField:

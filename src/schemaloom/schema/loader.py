@@ -1,7 +1,7 @@
 """Schema loading and human-readable validation errors.
 
 This module is the only supported entry point for turning a user-provided schema
-file (YAML or JSON) into a validated :class:`~sdg.schema.models.Schema`. Pydantic's
+file (YAML or JSON) into a validated :class:`~schemaloom.schema.models.Schema`. Pydantic's
 raw :class:`ValidationError` is never surfaced to the user: it is translated into a
 :class:`SchemaValidationError` whose messages name the exact entity, field, and key
 that is invalid and explain why.

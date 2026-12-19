@@ -9,7 +9,7 @@ provider or API key; `emails.yaml` exercises `llm` fields and relations.
 
 ## Machine-drafted (`generated/`)
 
-Five schemas produced by `sdg init` from a one-line description on 2026-07-28
+Five schemas produced by `schemaloom init` from a one-line description on 2026-07-28
 (`gemini-3.5-flash-lite`), saved **exactly as the model wrote them** — no hand editing.
 
 They are here as a **regression set**: they are the input that produced every defect

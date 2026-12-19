@@ -76,7 +76,7 @@ def _load_typed_exporter(output_format: str) -> type[Exporter]:
         except ImportError as exc:  # pyarrow not installed
             raise ValueError(
                 "output_format 'parquet' requires the 'parquet' extra; install it with "
-                "`pip install synthetic-data-generator[parquet]`"
+                "`pip install schemaloom[parquet]`"
             ) from exc
         return ParquetExporter
     try:
@@ -84,7 +84,7 @@ def _load_typed_exporter(output_format: str) -> type[Exporter]:
     except ImportError as exc:  # datasets / huggingface_hub not installed
         raise ValueError(
             "output_format 'hf' requires the 'hf' extra; install it with "
-            "`pip install synthetic-data-generator[hf]`"
+            "`pip install schemaloom[hf]`"
         ) from exc
     return HFExporter
 
@@ -135,7 +135,7 @@ _CHECK_CONSISTENCY = "consistency"
 
 # Progress event types the pipeline emits. Plain strings (not an enum) to keep this module
 # framework-agnostic; ``runs.py`` maps them onto its typed ``RunEvent`` vocabulary. The
-# event/emitter types live in ``sdg._events`` and are re-exported here.
+# event/emitter types live in ``schemaloom._events`` and are re-exported here.
 EVENT_BATCH_PROGRESS = "batch_progress"
 EVENT_ROW_CURATED = "row_curated"
 EVENT_ROW_GENERATED = "row_generated"
@@ -144,7 +144,7 @@ EVENT_CURATION_DEGRADED = "curation_degraded"
 _DEGRADED_MESSAGE = (
     "degraded curation: the 'embeddings' extra is not installed, so dedup and diversity "
     "compare wording, not meaning, and paraphrases go unnoticed; install it with "
-    "`pip install synthetic-data-generator[embeddings]`"
+    "`pip install schemaloom[embeddings]`"
 )
 
 # A cancellation probe, checked between batches. The default never cancels.
@@ -425,7 +425,7 @@ def generate_dataset(
             positive integer naming an existing entity. Unlisted entities keep their count.
         provider_config: LLM provider/model, fallback chain, temperature, concurrency/retry
             knobs. ``max_retries`` is also the per-field curation-regeneration budget.
-        provider: The :class:`~sdg.generators.llm.LLMProvider` to call; defaults to the
+        provider: The :class:`~schemaloom.generators.llm.LLMProvider` to call; defaults to the
             litellm-backed provider (tests inject a stub).
         batch_size: Rows per structural/semantic/curation/export batch. Must be positive.
         output_format: Export format: ``"jsonl"`` (default), ``"csv"``, ``"json"``,

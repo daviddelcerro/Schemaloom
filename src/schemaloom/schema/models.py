@@ -1,4 +1,4 @@
-"""Typed pydantic models for the synthetic-data-generator schema DSL.
+"""Typed pydantic models for the Schemaloom schema DSL.
 
 A schema is a domain-agnostic description of the dataset to generate. It declares
 entities, how many rows of each to produce, the relationships between them, and,
@@ -300,7 +300,7 @@ class DerivedRule(_RuleBase):
 
     Attributes:
         rule: Always ``"derived"``.
-        formula: Expression over same-entity fields (see :mod:`sdg.schema.formula`).
+        formula: Expression over same-entity fields (see :mod:`schemaloom.schema.formula`).
         from_fields: Names of same-entity fields this field depends on (alias ``from``).
             Filled in from ``formula`` when there is one.
         dtype: Type of the computed value. With a formula it defaults to ``string`` and is

@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from sdg.exporters.jsonl import JsonlExporter
+from schemaloom.exporters.jsonl import JsonlExporter
 
 
 def _read(path: Path) -> list[dict]:

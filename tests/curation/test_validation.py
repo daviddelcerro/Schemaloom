@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from sdg.curation.validation import (
+from schemaloom.curation.validation import (
     DEFAULT_META_COMMENTARY_PATTERNS,
     DEFAULT_PLACEHOLDER_PATTERNS,
     DEFAULT_TRAILING_COMMENTARY_PATTERNS,

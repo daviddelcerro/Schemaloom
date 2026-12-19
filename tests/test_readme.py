@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 import yaml
 
-from sdg.generators import structural
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema_from_dict
+from schemaloom.generators import structural
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema_from_dict
 
 _README = Path(__file__).resolve().parents[1] / "README.md"
 _FENCE = re.compile(r"^```(\w+)\n(.*?)^```$", re.MULTILINE | re.DOTALL)

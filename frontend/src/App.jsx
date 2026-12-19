@@ -11,7 +11,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             <Logo />
             <h1 className="font-serif text-[22px] font-medium leading-none tracking-tight">
-              Synthetic Data Generator
+              Schemaloom
             </h1>
           </div>
           <nav aria-label="Sections" className="flex items-center gap-6 text-body">

@@ -1,4 +1,4 @@
-"""Tests for the ``sdg`` CLI, in-process via Typer's ``CliRunner``.
+"""Tests for the ``schemaloom`` CLI, in-process via Typer's ``CliRunner``.
 
 ``generate`` drives the real pipeline with only the LLM provider and embedding model
 stubbed, so the full CLI boundary is exercised offline.
@@ -15,12 +15,12 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-import sdg.interfaces.cli as cli_module
-from sdg.curation.dedup import SemanticDeduplicator
-from sdg.curation.diversity import DiversityAnalyzer
-from sdg.interfaces.cli import app
-from sdg.pipeline import generate_dataset as real_generate_dataset
-from sdg.schema_init import draft_schema as real_draft_schema
+import schemaloom.interfaces.cli as cli_module
+from schemaloom.curation.dedup import SemanticDeduplicator
+from schemaloom.curation.diversity import DiversityAnalyzer
+from schemaloom.interfaces.cli import app
+from schemaloom.pipeline import generate_dataset as real_generate_dataset
+from schemaloom.schema_init import draft_schema as real_draft_schema
 
 runner = CliRunner()
 

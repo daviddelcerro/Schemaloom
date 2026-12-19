@@ -1,9 +1,9 @@
 """A machine-readable catalog of the schema DSL, introspected from the real models.
 
-:func:`dsl_catalog` walks the ``FieldDef`` discriminated union in :mod:`sdg.schema.models`
+:func:`dsl_catalog` walks the ``FieldDef`` discriminated union in :mod:`schemaloom.schema.models`
 and reports, per discriminator tag, each model's fields (type, requiredness, description),
 so it never drifts from the models. Shared by ``GET /schema/dsl`` (the UI editor) and the
-schema-drafting prompt (:mod:`sdg.schema_init`); lives in the schema layer so both can
+schema-drafting prompt (:mod:`schemaloom.schema_init`); lives in the schema layer so both can
 import it without FastAPI.
 """
 

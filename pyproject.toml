@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "synthetic-data-generator"
+name = "schemaloom"
 version = "0.1.0"
 description = "Domain-agnostic synthetic dataset generator: structural generation (Faker + statistical rules), LLM-based free text (multi-provider), and quality curation."
 readme = "README.md"
@@ -49,13 +49,14 @@ dev = [
 ]
 
 [project.scripts]
-sdg = "sdg.interfaces.cli:app"
+schemaloom = "schemaloom.interfaces.cli:app"
 
 [tool.hatch.build.targets.wheel]
 # Hatchling ships every file found under the package directory, not just ``.py`` — so the
-# schema templates (``src/sdg/schema/templates/*.yaml``) travel into the wheel as package data
-# with no extra include rule. Keep it that way: ``sdg.schema.templates`` reads them at runtime.
-packages = ["src/sdg"]
+# schema templates (``src/schemaloom/schema/templates/*.yaml``) travel into the wheel as package
+# data with no extra include rule. Keep it that way: ``schemaloom.schema.templates`` reads them
+# at runtime.
+packages = ["src/schemaloom"]
 
 [tool.hatch.build.targets.sdist]
 # Hatchling reads ``.gitignore`` but not ``.git/info/exclude`` or nested ignore files, so

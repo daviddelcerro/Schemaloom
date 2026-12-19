@@ -1,7 +1,7 @@
 """Semantic (LLM) generation of the ``llm`` fields structural generation leaves ``None``.
 
 For each ``llm`` field it builds a prompt from the row's already-generated values (via
-:func:`sdg.generators.context.build_prompt`) and calls a provider through the single
+:func:`schemaloom.generators.context.build_prompt`) and calls a provider through the single
 :class:`LLMProvider` interface. The only implementation, :class:`LiteLLMProvider`, defers
 provider plumbing to ``litellm``, so there is no per-provider branching here. Provider,
 model, fallback chain, temperature and concurrency/retry knobs are all config

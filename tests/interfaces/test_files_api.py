@@ -14,9 +14,9 @@ from typing import Any, Callable
 import pytest
 from fastapi.testclient import TestClient
 
-import sdg.interfaces.api as api_module
-from sdg.pipeline import GenerationSummary, ProgressEvent
-from sdg.runs import RunManager
+import schemaloom.interfaces.api as api_module
+from schemaloom.pipeline import GenerationSummary, ProgressEvent
+from schemaloom.runs import RunManager
 
 _SCHEMA: dict[str, Any] = {
     "name": "mini",

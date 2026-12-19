@@ -1,9 +1,9 @@
 {
-  "name": "sdg-frontend",
+  "name": "schemaloom-frontend",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Web UI for the Synthetic Data Generator (consumes the FastAPI backend only).",
+  "description": "Web UI for Schemaloom (consumes the FastAPI backend only).",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

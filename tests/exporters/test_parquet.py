@@ -8,10 +8,10 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from sdg.exporters.parquet import ParquetExporter
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema_from_dict
-from sdg.schema.types import ColumnType, LogicalType, derive_types
+from schemaloom.exporters.parquet import ParquetExporter
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema_from_dict
+from schemaloom.schema.types import ColumnType, LogicalType, derive_types
 
 _SCHEMA = {
     "name": "s",

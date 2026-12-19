@@ -1,4 +1,4 @@
-"""Schema layer: the synthetic-data-generator DSL and its loader.
+"""Schema layer: the Schemaloom DSL and its loader.
 
 Public surface:
 

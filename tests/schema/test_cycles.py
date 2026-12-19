@@ -2,7 +2,7 @@
 
 import pytest
 
-from sdg.schema import SchemaValidationError, load_schema_from_dict
+from schemaloom.schema import SchemaValidationError, load_schema_from_dict
 
 
 def test_entity_level_cycle_is_rejected() -> None:

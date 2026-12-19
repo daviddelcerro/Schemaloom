@@ -1,4 +1,4 @@
-"""Tests for the ``POST /validate`` schema-only endpoint (:mod:`sdg.interfaces.api`).
+"""Tests for the ``POST /validate`` schema-only endpoint (:mod:`schemaloom.interfaces.api`).
 
 Exercises the HTTP boundary with the real loader: a valid schema yields order info plus
 per-field ``generation_type``; an invalid one yields structured, per-problem errors.
@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-import sdg.interfaces.api as api_module
+import schemaloom.interfaces.api as api_module
 
 _VALID_SCHEMA: dict[str, Any] = {
     "name": "people_and_mail",

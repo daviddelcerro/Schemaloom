@@ -1,4 +1,4 @@
-"""Tests for schema-derived logical column types (:mod:`sdg.schema.types`).
+"""Tests for schema-derived logical column types (:mod:`schemaloom.schema.types`).
 
 Derivation rules, the STRING-with-warning fallbacks, foreign-key type inheritance, and the
 column-order invariant: derived columns must match the generated row's key order.
@@ -11,9 +11,9 @@ import logging
 
 import pytest
 
-from sdg.generators.structural import StructuralGenerator
-from sdg.schema import load_schema_from_dict
-from sdg.schema.types import LogicalType, derive_types
+from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.schema import load_schema_from_dict
+from schemaloom.schema.types import LogicalType, derive_types
 
 
 def _schema(fields: dict, **entity_extra) -> object:
@@ -25,8 +25,8 @@ def _schema(fields: dict, **entity_extra) -> object:
 
 @contextlib.contextmanager
 def _capture_warnings(caplog):
-    """Capture this module's warnings directly (a CLI test may set ``sdg`` propagate=False)."""
-    logger = logging.getLogger("sdg.schema.types")
+    """Capture this module's warnings directly (a CLI test may turn propagation off)."""
+    logger = logging.getLogger("schemaloom.schema.types")
     logger.addHandler(caplog.handler)
     previous = logger.level
     logger.setLevel(logging.WARNING)

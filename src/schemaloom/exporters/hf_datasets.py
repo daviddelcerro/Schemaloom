@@ -84,7 +84,7 @@ class HFExporter(Exporter):
         self._private = private
         self._card_metadata = dict(card_metadata or {})
         self._features_by_entity = {e: _features(cols) for e, cols in types.items()}
-        self._tmp_dir = Path(tempfile.mkdtemp(prefix="sdg-hf-"))
+        self._tmp_dir = Path(tempfile.mkdtemp(prefix="schemaloom-hf-"))
         self._parquet = ParquetExporter(self._tmp_dir, types)
         self._row_counts: dict[str, int] = {}
         self._finalized = False

@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sdg.curation.dedup import SemanticDeduplicator, default_embedding_model
-from sdg.curation.diversity import DiversityAnalyzer
-from sdg.curation.lexical import LEXICAL_DEDUP_THRESHOLD
+from schemaloom.curation.dedup import SemanticDeduplicator, default_embedding_model
+from schemaloom.curation.diversity import DiversityAnalyzer
+from schemaloom.curation.lexical import LEXICAL_DEDUP_THRESHOLD
 
 
 class DictEmbeddingModel:
@@ -344,7 +344,7 @@ def test_an_explicit_threshold_wins_on_the_fallback(without_embeddings: None) ->
 def test_importing_the_package_never_imports_the_embedding_library() -> None:
     """Deferred import: start-up must not pay for torch, nor fail without it."""
     code = (
-        "import sys, sdg, sdg.interfaces.api; "
+        "import sys, schemaloom, schemaloom.interfaces.api; "
         "sys.exit(any(name in sys.modules for name in ('sentence_transformers', 'torch')))"
     )
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
