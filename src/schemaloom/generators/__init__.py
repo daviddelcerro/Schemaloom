@@ -16,6 +16,7 @@ from .llm import (
     LLMProvider,
     ProviderAttempt,
     ProviderSpec,
+    ProvidersUnavailableError,
     SemanticGenerator,
 )
 from .structural import (
@@ -47,6 +48,7 @@ __all__ = [
     "PromptContextError",
     "ProviderAttempt",
     "ProviderSpec",
+    "ProvidersUnavailableError",
     "SemanticGenerator",
     "StructuralGenerator",
     "DerivationTypeError",

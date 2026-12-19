@@ -3,7 +3,8 @@
 One streaming loop, batch by batch: structural generation -> semantic ``llm`` fill ->
 curation -> export of accepted rows only.
 
-Curation runs three gates per ``llm`` field cheapest-first — validation -> dedup ->
+Rows of a batch fill concurrently. Each ``llm`` field is curated as soon as it is written,
+before any field that quotes it: three gates, cheapest-first — validation -> dedup ->
 consistency — failing fast on the first reject. A rejected field is regenerated on its own
 up to ``provider_config.max_retries`` times; if it still fails, the whole row is discarded
 and recorded (entity, row id, field, gate, reason). Diversity is measured per accepted
@@ -18,10 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field, replace
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
+from ._concurrency import gather_or_cancel
 from ._events import ProgressEmitter, ProgressEvent
 from ._events import noop_emitter as _noop_emitter
 from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
@@ -379,25 +382,34 @@ class GenerationSummary:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _FieldOutcome:
-    """Result of curating one field: accepted (with embedding) or the final failure."""
+class _RowDiscardedError(Exception):
+    """A field used up its regenerations, which discards its row."""
 
-    ok: bool
-    embedding: Any = None
-    check: str = ""
-    reason: str = ""
+    def __init__(self, field_name: str, check: str, reason: str) -> None:
+        self.field, self.check, self.reason = field_name, check, reason
+        super().__init__(reason)
 
 
-@dataclass(frozen=True)
-class _RowOutcome:
-    """Result of curating one row: accepted (with per-field embeddings) or discarded."""
+@dataclass
+class _RowState:
+    """One row being completed; ``embeddings`` holds the fields accepted so far."""
 
-    ok: bool
+    index: int
+    row: dict
+    related: dict[str, dict[str, Any]]
     embeddings: dict[str, Any] = field(default_factory=dict)
-    field: str = ""
-    check: str = ""
-    reason: str = ""
+    skipped: set[str] = field(default_factory=set)
+    discard: Optional[DiscardRecord] = None
+
+
+@dataclass
+class _BatchResult:
+    """What completing one batch produced; rows and embeddings keep the batch's order."""
+
+    accepted: list[dict]
+    discards: list[DiscardRecord] = field(default_factory=list)
+    failures: list[GenerationFailure] = field(default_factory=list)
+    embeddings: dict[str, list[Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -475,6 +487,8 @@ def generate_dataset(
         ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or a
             ``row_overrides`` entry names an unknown entity or a non-positive count. Also if
             the schema has ``llm`` fields and the default model has no base URL to run on.
+        ProvidersUnavailableError: If too many fields in a row find every provider down.
+            Batches already exported stay on disk.
     """
     if output_format not in _KNOWN_FORMATS:
         raise ValueError(
@@ -485,10 +499,13 @@ def generate_dataset(
     _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
     has_llm_fields = any(_llm_field_order(schema, name) for name in schema.entities)
-    if provider is None and has_llm_fields:
-        HTTPProvider().require_endpoint(
-            provider_config.provider, provider_config.model, provider_config.api_base
-        )
+    own_provider: Optional[HTTPProvider] = None
+    if provider is None:
+        provider = own_provider = HTTPProvider()
+        if has_llm_fields:
+            own_provider.require_endpoint(
+                provider_config.provider, provider_config.model, provider_config.api_base
+            )
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
     make_exporter = _build_exporter_factory(
@@ -500,6 +517,8 @@ def generate_dataset(
         output_target=output_target,
     )
 
+    # Both defaults compare texts with the same model, so diversity can use dedup's embeddings.
+    share_embeddings = deduplicator is None and diversity_analyzer is None
     validator = validator if validator is not None else FieldValidator()
     deduplicator = (
         deduplicator if deduplicator is not None else SemanticDeduplicator(model=embedding_model)
@@ -551,32 +570,37 @@ def generate_dataset(
         # Relation targets are complete before their children generate, so each entity's
         # parent vocabulary is computed once and reused across its batches.
         parent_values: dict[str, list[object]] = {}
-        with make_exporter() as exporter:
+        # Accepted rows by identifying value, grown as they are accepted. An entity cannot
+        # relate to itself, so a batch never needs its own rows here.
+        index = semantic_gen.relation_index(generated)
+        async with AsyncExitStack() as stack:
+            if own_provider is not None:
+                await stack.enter_async_context(own_provider)
+            exporter = stack.enter_context(make_exporter())
+            semaphore = asyncio.Semaphore(provider_config.max_concurrency)
+            curator = _Curator(
+                semantic_gen=semantic_gen,
+                schema=schema,
+                validator=validator,
+                deduplicator=deduplicator,
+                consistency_checker=consistency_checker,
+                max_retries=max_retries,
+                semaphore=semaphore,
+                stats=stats,
+                progress=progress,
+            )
+            audits: list[asyncio.Task[list[PlausibilityFinding]]] = []
+            stack.push_async_callback(_cancel_all, audits)
             for entity_name, batch in structural_gen.iter_batches(batch_size):
                 # Graceful cancellation at the batch boundary: never abandon a batch mid-write.
                 if cancel_check():
                     _logger.info("cancellation requested; stopping after exported batches")
                     break
                 start_index = rows_per_entity[entity_name]
-                batch_failures = await _fill_batch(
-                    semantic_gen, schema, entity_name, generated, batch, start_index, progress
-                )
-                failures.extend(batch_failures)
-
-                accepted, batch_discards = await _curate_batch(
-                    semantic_gen=semantic_gen,
-                    schema=schema,
-                    entity_name=entity_name,
-                    generated=generated,
-                    batch=batch,
-                    validator=validator,
-                    deduplicator=deduplicator,
-                    consistency_checker=consistency_checker,
-                    max_retries=max_retries,
-                    stats=stats,
-                    progress=progress,
-                )
-                discards.extend(batch_discards)
+                result = await curator.run_batch(entity_name, batch, index, start_index)
+                accepted = result.accepted
+                failures.extend(result.failures)
+                discards.extend(result.discards)
                 if entity_name not in parent_values:
                     parent_values[entity_name] = _parent_values(schema, entity_name, generated)
                 diversity.extend(
@@ -586,6 +610,7 @@ def generate_dataset(
                         entity_name,
                         accepted,
                         parent_values[entity_name],
+                        result.embeddings if share_embeddings else None,
                     )
                 )
 
@@ -593,22 +618,20 @@ def generate_dataset(
                 # structural batch first would save nothing (the gate discards nothing, so
                 # the text gets paid for either way) and would miss every contradiction
                 # between a generated field and its own row — an issue marked `open`
-                # carrying a resolution note, say.
+                # carrying a resolution note, say. It only reports, so nothing waits for it
+                # until the end of the run.
                 if plausibility_checker is not None:
-                    batch_findings = await plausibility_checker.check(
-                        entity_name, accepted, start_index=start_index
-                    )
-                    for finding in batch_findings:
-                        _logger.info(
-                            "implausible rows: entity=%r rows=%s reason=%s",
-                            finding.entity,
-                            list(finding.rows),
-                            finding.reason,
+                    audits.append(
+                        asyncio.create_task(
+                            _audit(
+                                plausibility_checker, semaphore, entity_name, accepted, start_index
+                            )
                         )
-                    plausibility.extend(batch_findings)
-
+                    )
                 exporter.write(entity_name, accepted)
                 generated[entity_name].extend(accepted)
+                for name, rows in semantic_gen.relation_index({entity_name: accepted}).items():
+                    index[name].update(rows)
                 rows_per_entity[entity_name] += len(accepted)
                 rows_processed[entity_name] += len(batch)
                 progress(
@@ -619,10 +642,12 @@ def generate_dataset(
                             "rows_processed": rows_processed[entity_name],
                             "rows_requested": rows_requested[entity_name],
                             "accepted": len(accepted),
-                            "discarded": len(batch_discards),
+                            "discarded": len(result.discards),
                         },
                     )
                 )
+            for findings in await asyncio.gather(*audits):
+                plausibility.extend(findings)
 
     asyncio.run(_run())
     summary = GenerationSummary(
@@ -694,147 +719,6 @@ def _llm_field_order(schema: Schema, entity_name: str) -> list[str]:
     ]
 
 
-async def _curate_batch(
-    *,
-    semantic_gen: SemanticGenerator,
-    schema: Schema,
-    entity_name: str,
-    generated: GeneratedData,
-    batch: list[dict],
-    validator: FieldValidator,
-    deduplicator: SemanticDeduplicator,
-    consistency_checker: ConsistencyChecker,
-    max_retries: int,
-    stats: _CurationStats,
-    progress: ProgressEmitter = _noop_emitter,
-) -> tuple[list[dict], list[DiscardRecord]]:
-    """Curate one batch, returning the accepted rows and any discards.
-
-    Rows are curated in order so an accepted row is registered with the deduplicator before
-    a later row in the same batch is checked against it.
-    """
-    entity = schema.entities[entity_name]
-    id_field = next(iter(entity.fields))
-    llm_fields = _llm_field_order(schema, entity_name)
-    if not llm_fields:
-        # Structural-only entity: nothing to curate, but still report each row for preview.
-        for row in batch:
-            progress(_row_accepted_event(entity_name, row.get(id_field), row))
-        return list(batch), []
-
-    # Index target relations plus this entity's rows so far and the batch, so cross-relation
-    # context resolves for every row being curated.
-    index_source: GeneratedData = dict(generated)
-    index_source[entity_name] = generated[entity_name] + batch
-    index = semantic_gen.relation_index(index_source)
-
-    accepted: list[dict] = []
-    discards: list[DiscardRecord] = []
-    for row in batch:
-        row_id = row.get(id_field)
-        _logger.info("curating row: entity=%r row_id=%r", entity_name, row_id)
-        related = semantic_gen.related_rows(entity_name, row, index)
-        outcome = await _curate_row(
-            semantic_gen=semantic_gen,
-            entity=entity,
-            entity_name=entity_name,
-            row_id=row_id,
-            row=row,
-            llm_fields=llm_fields,
-            related=related,
-            validator=validator,
-            deduplicator=deduplicator,
-            consistency_checker=consistency_checker,
-            max_retries=max_retries,
-            stats=stats,
-        )
-        if outcome.ok:
-            for field_name, embedding in outcome.embeddings.items():
-                value = row.get(field_name)
-                deduplicator.register(
-                    entity_name, field_name, embedding, value if isinstance(value, str) else ""
-                )
-            accepted.append(row)
-            progress(_row_accepted_event(entity_name, row_id, row))
-            continue
-        _logger.info(
-            "curation discarded row: entity=%r row_id=%r field=%r check=%s reason=%s",
-            entity_name,
-            row_id,
-            outcome.field,
-            outcome.check,
-            outcome.reason,
-        )
-        progress(
-            ProgressEvent(
-                EVENT_ROW_CURATED,
-                {
-                    "entity": entity_name,
-                    "row_id": row_id,
-                    "accepted": False,
-                    "field": outcome.field,
-                    "check": outcome.check,
-                    "reason": outcome.reason,
-                },
-            )
-        )
-        discards.append(
-            DiscardRecord(
-                entity=entity_name,
-                row_id=row_id,
-                field=outcome.field,
-                check=outcome.check,
-                reason=outcome.reason,
-            )
-        )
-    return accepted, discards
-
-
-async def _curate_row(
-    *,
-    semantic_gen: SemanticGenerator,
-    entity: Any,
-    entity_name: str,
-    row_id: Any,
-    row: dict,
-    llm_fields: list[str],
-    related: dict[str, dict[str, Any]],
-    validator: FieldValidator,
-    deduplicator: SemanticDeduplicator,
-    consistency_checker: ConsistencyChecker,
-    max_retries: int,
-    stats: _CurationStats,
-) -> _RowOutcome:
-    """Curate every ``llm`` field of one row; the first field to fail discards it."""
-    embeddings: dict[str, Any] = {}
-    for field_name in llm_fields:
-        field_def = entity.fields[field_name]
-        if field_def.when is not None and not field_def.when.holds_for(row):
-            # Not generated because it does not apply — that is not a failed value, so no
-            # gate may judge it and no retry may try to fill it.
-            continue
-        outcome = await _curate_field(
-            semantic_gen=semantic_gen,
-            entity_name=entity_name,
-            row_id=row_id,
-            row=row,
-            field_name=field_name,
-            field_def=field_def,
-            related=related,
-            validator=validator,
-            deduplicator=deduplicator,
-            consistency_checker=consistency_checker,
-            max_retries=max_retries,
-            stats=stats,
-        )
-        if not outcome.ok:
-            return _RowOutcome(
-                ok=False, field=field_name, check=outcome.check, reason=outcome.reason
-            )
-        embeddings[field_name] = outcome.embedding
-    return _RowOutcome(ok=True, embeddings=embeddings)
-
-
 def _log_check(
     entity_name: str,
     row_id: Any,
@@ -868,69 +752,147 @@ def _log_check(
         )
 
 
-async def _curate_field(
-    *,
-    semantic_gen: SemanticGenerator,
-    entity_name: str,
-    row_id: Any,
-    row: dict,
-    field_name: str,
-    field_def: LLMField,
-    related: dict[str, dict[str, Any]],
-    validator: FieldValidator,
-    deduplicator: SemanticDeduplicator,
-    consistency_checker: ConsistencyChecker,
-    max_retries: int,
-    stats: _CurationStats,
-) -> _FieldOutcome:
-    """Run the three gates on one field, regenerating on failure up to ``max_retries``.
+@dataclass
+class _Curator:
+    """Writes and curates the ``llm`` fields of a batch, several rows at a time."""
 
-    Gates run cheapest-first and short-circuit: dedup embedding is computed only after
-    validation passes, consistency only after dedup passes. The field is regenerated in
-    place between failed attempts; an exhausted regeneration leaves the value unchanged.
-    The value is inspected ``max_retries + 1`` times, so ``regenerate_field`` runs at most
-    ``max_retries`` times before the row is discarded.
-    """
-    last_check = _CHECK_VALIDATION
-    last_reason = "value is empty or blank"
-    # Rejected value(s) so far, oldest first, fed back into each regeneration.
-    rejected_values: list[str] = []
-    for attempt in range(max_retries + 1):
-        value = row.get(field_name)
-        validation = validator.validate(
-            value, single_line=field_def.single_line, field_name=field_name
+    semantic_gen: SemanticGenerator
+    schema: Schema
+    validator: FieldValidator
+    deduplicator: SemanticDeduplicator
+    consistency_checker: ConsistencyChecker
+    max_retries: int
+    semaphore: asyncio.Semaphore
+    stats: _CurationStats
+    progress: ProgressEmitter = _noop_emitter
+
+    async def run_batch(
+        self,
+        entity_name: str,
+        batch: list[dict],
+        index: dict[str, dict[Any, dict]],
+        start_index: int,
+    ) -> _BatchResult:
+        """Complete every row of ``batch``, each one accepted or discarded on its own."""
+        id_field = next(iter(self.schema.entities[entity_name].fields))
+        if not _llm_field_order(self.schema, entity_name):
+            # Structural-only entity: nothing to curate, but still report each row for preview.
+            for row in batch:
+                self.progress(_row_accepted_event(entity_name, row.get(id_field), row))
+            return _BatchResult(accepted=list(batch))
+
+        states = [
+            _RowState(
+                start_index + offset,
+                row,
+                self.semantic_gen.related_rows(entity_name, row, index),
+            )
+            for offset, row in enumerate(batch)
+        ]
+        outcomes = await gather_or_cancel(self._run_row(entity_name, s) for s in states)
+        # A row the providers failed gets one more chance once the others are done, which may
+        # outlast a brief outage. Fields it already has are kept.
+        failed = [state for state, failure in zip(states, outcomes) if failure is not None]
+        again = await gather_or_cancel(self._run_row(entity_name, s) for s in failed)
+        for state, failure in zip(failed, again):
+            if failure is not None:
+                blank = "value is empty or blank"
+                row_id = self._row_id(entity_name, state)
+                _log_check(entity_name, row_id, failure.field, _CHECK_VALIDATION, False, blank)
+                cause = _RowDiscardedError(failure.field, _CHECK_VALIDATION, blank)
+                self._discard(entity_name, state, cause)
+
+        kept = [state for state in states if state.discard is None]
+        embeddings: dict[str, list[Any]] = {}
+        for state in kept:
+            for field_name, embedding in state.embeddings.items():
+                embeddings.setdefault(field_name, []).append(embedding)
+        return _BatchResult(
+            accepted=[state.row for state in kept],
+            discards=[state.discard for state in states if state.discard is not None],
+            failures=[failure for failure in outcomes if failure is not None],
+            embeddings=embeddings,
         )
-        if not validation.ok:
-            last_check, last_reason = _CHECK_VALIDATION, validation.reason or last_reason
-            _log_check(entity_name, row_id, field_name, _CHECK_VALIDATION, False, last_reason)
-        else:
-            _log_check(entity_name, row_id, field_name, _CHECK_VALIDATION, True, None)
-            assert isinstance(value, str)  # validation guarantees a non-blank string
-            dedup = deduplicator.check(entity_name, field_name, value)
-            if dedup.is_duplicate:
-                last_check = _CHECK_DEDUP
-                last_reason = dedup.reason or (
-                    f"near-duplicate of an earlier accepted value "
-                    f"(cosine {dedup.similarity:.3f} > threshold {deduplicator.threshold})"
-                )
-                _log_check(entity_name, row_id, field_name, _CHECK_DEDUP, False, last_reason)
-            else:
-                _log_check(entity_name, row_id, field_name, _CHECK_DEDUP, True, None)
-                consistency = consistency_checker.check(field_def, value, row, related)
-                if attempt == 0:
-                    stats.consistency_first_attempt_evaluated += 1
-                    if not consistency.ok:
-                        stats.consistency_first_attempt_failures += 1
-                if consistency.ok:
-                    _log_check(entity_name, row_id, field_name, _CHECK_CONSISTENCY, True, None)
-                    return _FieldOutcome(ok=True, embedding=dedup.embedding)
-                last_check = _CHECK_CONSISTENCY
-                last_reason = consistency.reason or last_reason
-                _log_check(entity_name, row_id, field_name, _CHECK_CONSISTENCY, False, last_reason)
 
-        if attempt < max_retries:
-            # Feed only meaningful strings back as negative context (blank/None carry none).
-            if isinstance(value, str) and value.strip():
+    async def _run_row(self, entity_name: str, state: _RowState) -> Optional[GenerationFailure]:
+        """Complete one row and report it; return the failure if the providers gave out."""
+        row_id = self._row_id(entity_name, state)
+        _logger.info("curating row: entity=%r row_id=%r", entity_name, row_id)
+        try:
+            await self._complete_fields(entity_name, state)
+        except FieldGenerationError as exc:
+            return exc.failure
+        except _RowDiscardedError as exc:
+            self._discard(entity_name, state, exc)
+            return None
+        self.progress(ProgressEvent(EVENT_ROW_GENERATED, {"entity": entity_name, "row_id": row_id}))
+        self.progress(_row_accepted_event(entity_name, row_id, state.row))
+        return None
+
+    async def _complete_fields(self, entity_name: str, state: _RowState) -> None:
+        """Write and curate the row's pending fields, each after the ones its prompt quotes."""
+        fields = self.schema.entities[entity_name].fields
+        names = _llm_field_order(self.schema, entity_name)
+        settled = {name: asyncio.Event() for name in names}
+        pending: list[str] = []
+        for name in names:
+            condition = fields[name].when
+            if name in state.embeddings:
+                settled[name].set()
+            elif condition is not None and not condition.holds_for(state.row):
+                # Not generated because it does not apply — that is not a failed value, so no
+                # gate may judge it and no retry may try to fill it.
+                if name not in state.skipped:
+                    state.skipped.add(name)
+                    self.semantic_gen.count_skipped(entity_name, name)
+                settled[name].set()
+            else:
+                pending.append(name)
+
+        async def complete(name: str) -> None:
+            for ref in fields[name].context:
+                if ref.relation is None and ref.field in settled:
+                    await settled[ref.field].wait()
+            await self._complete_field(entity_name, state, name)
+            settled[name].set()
+
+        await gather_or_cancel(complete(name) for name in pending)
+
+    async def _complete_field(self, entity_name: str, state: _RowState, field_name: str) -> None:
+        """Write one field and run the gates on it, regenerating up to ``max_retries`` times.
+
+        Gates run cheapest-first and short-circuit: the dedup embedding is computed only after
+        validation passes, consistency only after dedup passes. An accepted value is registered
+        with the deduplicator at once, with no ``await`` in between, so two rows being written
+        together cannot both keep the same text.
+
+        Raises:
+            FieldGenerationError: If no provider could write the field at all.
+            _RowDiscardedError: If no attempt passed the gates.
+        """
+        row, row_id = state.row, self._row_id(entity_name, state)
+        value = await self.semantic_gen.generate_field(
+            entity_name, state.index, row, field_name, state.related, self.semaphore
+        )
+        # Rejected values so far, oldest first, fed back into each regeneration.
+        rejected_values: list[str] = []
+        attempt = 0
+        while True:
+            # The gates are plain computation. Let the call waiting for this one's turn go out
+            # first, or the provider sits idle meanwhile.
+            await asyncio.sleep(0)
+            check, reason, embedding = self._judge(
+                entity_name, state, field_name, value, first_attempt=attempt == 0
+            )
+            if not check:
+                self.deduplicator.register(entity_name, field_name, embedding, value)
+                state.embeddings[field_name] = embedding
+                return
+            if attempt == self.max_retries:
+                break
+            attempt += 1
+            # Feed only meaningful strings back as negative context (a blank carries none).
+            if value.strip():
                 rejected_values.append(value)
             _logger.info(
                 "regenerating field: entity=%r row_id=%r field=%r attempt %d of %d "
@@ -938,25 +900,137 @@ async def _curate_field(
                 entity_name,
                 row_id,
                 field_name,
-                attempt + 1,
-                max_retries,
-                last_check,
-                last_reason,
+                attempt,
+                self.max_retries,
+                check,
+                reason,
             )
             try:
-                await semantic_gen.regenerate_field(
+                value = await self.semantic_gen.regenerate_field(
                     entity_name,
                     row,
                     field_name,
-                    related,
-                    attempt=attempt + 1,
+                    state.related,
+                    attempt=attempt,
                     rejected_values=rejected_values,
-                    rejection_reason=last_reason,
+                    rejection_reason=reason,
+                    semaphore=self.semaphore,
                 )
             except FieldGenerationError:
-                # Providers exhausted; keep the old value so the next attempt re-evaluates it.
-                pass
-    return _FieldOutcome(ok=False, check=last_check, reason=last_reason)
+                # Every provider already spent its own retries on this, and the value has not
+                # changed, so another round would only fail the same way.
+                break
+        raise _RowDiscardedError(field_name, check, reason)
+
+    def _judge(
+        self,
+        entity_name: str,
+        state: _RowState,
+        field_name: str,
+        value: str,
+        *,
+        first_attempt: bool,
+    ) -> tuple[str, str, Any]:
+        """Run the gates on ``value``: ``(failed gate, reason, embedding)``, blank if it passed."""
+        row_id = self._row_id(entity_name, state)
+        field_def = self.schema.entities[entity_name].fields[field_name]
+
+        def log(check: str, reason: Optional[str] = None) -> None:
+            _log_check(entity_name, row_id, field_name, check, reason is None, reason)
+
+        validation = self.validator.validate(
+            value, single_line=field_def.single_line, field_name=field_name
+        )
+        if not validation.ok:
+            reason = validation.reason or "value is empty or blank"
+            log(_CHECK_VALIDATION, reason)
+            return _CHECK_VALIDATION, reason, None
+        log(_CHECK_VALIDATION)
+
+        dedup = self.deduplicator.check(entity_name, field_name, value)
+        if dedup.is_duplicate:
+            reason = dedup.reason or (
+                f"near-duplicate of an earlier accepted value "
+                f"(cosine {dedup.similarity:.3f} > threshold {self.deduplicator.threshold})"
+            )
+            log(_CHECK_DEDUP, reason)
+            return _CHECK_DEDUP, reason, None
+        log(_CHECK_DEDUP)
+
+        consistency = self.consistency_checker.check(field_def, value, state.row, state.related)
+        if first_attempt:
+            self.stats.consistency_first_attempt_evaluated += 1
+            self.stats.consistency_first_attempt_failures += not consistency.ok
+        if not consistency.ok:
+            reason = consistency.reason or "inconsistent with the row"
+            log(_CHECK_CONSISTENCY, reason)
+            return _CHECK_CONSISTENCY, reason, None
+        log(_CHECK_CONSISTENCY)
+        return "", "", dedup.embedding
+
+    def _discard(self, entity_name: str, state: _RowState, cause: _RowDiscardedError) -> None:
+        """Record and report a discarded row, releasing the values it had accepted."""
+        for field_name, embedding in state.embeddings.items():
+            self.deduplicator.unregister(entity_name, field_name, embedding, state.row[field_name])
+        state.discard = DiscardRecord(
+            entity=entity_name,
+            row_id=self._row_id(entity_name, state),
+            field=cause.field,
+            check=cause.check,
+            reason=cause.reason,
+        )
+        _logger.info(
+            "curation discarded row: entity=%r row_id=%r field=%r check=%s reason=%s",
+            entity_name,
+            state.discard.row_id,
+            cause.field,
+            cause.check,
+            cause.reason,
+        )
+        self.progress(
+            ProgressEvent(
+                EVENT_ROW_CURATED,
+                {
+                    "entity": entity_name,
+                    "row_id": state.discard.row_id,
+                    "accepted": False,
+                    "field": cause.field,
+                    "check": cause.check,
+                    "reason": cause.reason,
+                },
+            )
+        )
+
+    def _row_id(self, entity_name: str, state: _RowState) -> Any:
+        """Return the row's identifying value: its first declared field."""
+        return state.row.get(next(iter(self.schema.entities[entity_name].fields)))
+
+
+async def _audit(
+    checker: PlausibilityChecker,
+    semaphore: asyncio.Semaphore,
+    entity_name: str,
+    rows: list[dict],
+    start_index: int,
+) -> list[PlausibilityFinding]:
+    """Audit one exported batch, taking a turn among the run's other calls."""
+    async with semaphore:
+        findings = await checker.check(entity_name, rows, start_index=start_index)
+    for finding in findings:
+        _logger.info(
+            "implausible rows: entity=%r rows=%s reason=%s",
+            finding.entity,
+            list(finding.rows),
+            finding.reason,
+        )
+    return findings
+
+
+async def _cancel_all(tasks: Sequence[asyncio.Task[Any]]) -> None:
+    """Stop whatever a failed run left in the background; finished tasks are unaffected."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _measure_diversity(
@@ -965,8 +1039,13 @@ def _measure_diversity(
     entity_name: str,
     accepted: list[dict],
     parent_values: Sequence[object] = (),
+    embeddings: Optional[dict[str, list[Any]]] = None,
 ) -> list[DiversityMetrics]:
-    """Measure per-field diversity over the accepted rows of a batch."""
+    """Measure per-field diversity over the accepted rows of a batch.
+
+    ``embeddings`` are the accepted values' own, per field and in row order, if they come from
+    the analyzer's model; ``None`` has the analyzer compute them.
+    """
     llm_fields = set(_llm_field_order(schema, entity_name))
     # What the rows already say. A phrase built from these words is the schema being
     # honoured (two issues of one project naming that project), not the model repeating
@@ -985,7 +1064,13 @@ def _measure_diversity(
         if not values:
             continue
         metrics.append(
-            analyzer.analyze(entity_name, field_name, values, structural_values=structural_values)
+            analyzer.analyze(
+                entity_name,
+                field_name,
+                values,
+                structural_values=structural_values,
+                **({} if embeddings is None else {"embeddings": embeddings[field_name]}),
+            )
         )
     return metrics
 
@@ -1004,86 +1089,3 @@ def _parent_values(schema: Schema, entity_name: str, generated: GeneratedData) -
         for value in row.values()
         if value is not None
     ]
-
-
-def _relation_targets(schema: Schema, entity_name: str) -> set[str]:
-    """Return every entity ``entity_name`` reaches transitively through relations.
-
-    These must be fully generated for cross-relation context resolution. ``entity_name``
-    itself is excluded — its rows are supplied as the batch being filled.
-    """
-    seen: set[str] = set()
-    stack = [entity_name]
-    while stack:
-        current = stack.pop()
-        for rel in schema.entities[current].relations.values():
-            if rel.entity not in seen:
-                seen.add(rel.entity)
-                stack.append(rel.entity)
-    seen.discard(entity_name)
-    return seen
-
-
-async def _fill_batch(
-    semantic_gen: SemanticGenerator,
-    schema: Schema,
-    entity_name: str,
-    generated: GeneratedData,
-    batch: list[dict],
-    start_index: int,
-    progress: ProgressEmitter = _noop_emitter,
-) -> list[GenerationFailure]:
-    """Fill one batch's ``llm`` fields, returning any per-field failures.
-
-    The fast path fills the whole batch concurrently; since the generator raises on the
-    first field to exhaust every provider, a failure falls back to a row-by-row retry so
-    every failing row is recorded and the rest still fill. Emits a ``row_generated`` event
-    per filled row so the UI can advance during generation.
-    """
-    id_field = next(iter(schema.entities[entity_name].fields))
-
-    def _on_row_filled(ename: str, row: dict) -> None:
-        progress(ProgressEvent(EVENT_ROW_GENERATED, {"entity": ename, "row_id": row.get(id_field)}))
-
-    targets = _relation_targets(schema, entity_name)
-    scoped: GeneratedData = {name: generated[name] for name in targets}
-    scoped[entity_name] = batch
-    try:
-        await semantic_gen.generate_all(scoped, on_row_filled=_on_row_filled)
-        return []
-    except FieldGenerationError:
-        return await _fill_row_by_row(
-            semantic_gen,
-            schema,
-            entity_name,
-            generated,
-            batch,
-            targets,
-            start_index,
-            _on_row_filled,
-        )
-
-
-async def _fill_row_by_row(
-    semantic_gen: SemanticGenerator,
-    schema: Schema,
-    entity_name: str,
-    generated: GeneratedData,
-    batch: list[dict],
-    targets: set[str],
-    start_index: int,
-    on_row_filled: Callable[[str, dict], None] | None = None,
-) -> list[GenerationFailure]:
-    """Fill a batch one row at a time, collecting a failure per unfillable row."""
-    target_view: GeneratedData = {name: generated[name] for name in targets}
-    failures: list[GenerationFailure] = []
-    for offset, row in enumerate(batch):
-        scoped: GeneratedData = dict(target_view)
-        scoped[entity_name] = [row]
-        try:
-            await semantic_gen.generate_all(scoped, on_row_filled=on_row_filled)
-        except FieldGenerationError as exc:
-            if exc.failure.entity != entity_name:
-                continue
-            failures.append(replace(exc.failure, row_index=start_index + offset))
-    return failures

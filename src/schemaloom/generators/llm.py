@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .._concurrency import gather_or_cancel
 from ..schema.models import LLMField, Schema
 from .context import build_prompt
 from .endpoint import (
@@ -52,6 +53,11 @@ _DEFAULT_MAX_CONCURRENCY = 8
 _ANTHROPIC_VERSION = "2026-10-21"
 # Required by that API, and it covers the model's thinking as well as the text.
 _ANTHROPIC_MAX_TOKENS = 16_000
+
+# Fields in a row that may find every provider down before the run stops. A run makes eight calls
+# at a time, so this is three waves of them, each with all its retries: going on past that only
+# spends the retries of every remaining row to deliver nothing.
+_MAX_CONSECUTIVE_OUTAGES = 20
 
 _MAX_ERROR_LENGTH = 500
 # A server may ask for minutes; past this, failing over is better than a stalled run.
@@ -277,6 +283,11 @@ class ProviderRequestError(LLMGenerationError):
             and self.status not in (408, 409, 425, 429)
         )
 
+    @property
+    def is_outage(self) -> bool:
+        """Whether any other request would fail too, rather than just this prompt."""
+        return self.status == 401 or not self.is_permanent
+
 
 class FieldGenerationError(LLMGenerationError):
     """Every provider (and its retries) was exhausted for one field; no placeholder used.
@@ -292,6 +303,13 @@ class FieldGenerationError(LLMGenerationError):
             f"entity {failure.entity!r}, row {failure.row_index}, field "
             f"{failure.field!r}: all providers exhausted [{attempts}]"
         )
+
+
+class ProvidersUnavailableError(LLMGenerationError):
+    """Too many fields in a row found every provider down, so the run stops.
+
+    The message carries the last field's failure.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -334,13 +352,33 @@ class HTTPProvider:
     that rejects ``temperature``: the request is repeated without it, and later calls to
     that model leave it out.
 
+    ``async with provider:`` keeps connections open between the calls made inside it, which
+    must all come from the same event loop. Outside it, each call opens its own.
+
     Args:
         transport: Override for the HTTP transport (a test stub).
     """
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
         self._no_temperature: set[tuple[str, str]] = set()
+
+    async def __aenter__(self) -> HTTPProvider:
+        """Start reusing connections, reading ``.env`` once for every call inside."""
+        load_env_file()
+        self._client = self._new_client()
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        """Close the connections."""
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
+
+    def _new_client(self) -> httpx.AsyncClient:
+        """Build a client with no timeout of its own: :meth:`_post` limits the whole call."""
+        return httpx.AsyncClient(transport=self._transport, verify=_ssl_context(), timeout=None)
 
     def require_endpoint(self, provider: str, model: str, api_base: str | None) -> None:
         """Raise ``MissingEndpointError`` if a call could not even be attempted.
@@ -384,7 +422,8 @@ class HTTPProvider:
             ProviderRequestError: If the request fails or is answered with an error.
             LLMGenerationError: If the answer holds no text.
         """
-        load_env_file()
+        if self._client is None:
+            load_env_file()
         info = provider_info(provider)
         resolved_base = resolve_api_base(provider, api_base)
         key = resolve_api_key(provider, resolved_base)
@@ -437,10 +476,11 @@ class HTTPProvider:
         try:
             # httpx limits each read, not the whole call, so the deadline is enforced here.
             async with asyncio.timeout(timeout):
-                async with httpx.AsyncClient(
-                    transport=self._transport, verify=_ssl_context(), timeout=None
-                ) as client:
-                    response = await client.post(url, headers=headers, json=body)
+                if self._client is not None:
+                    response = await self._client.post(url, headers=headers, json=body)
+                else:
+                    async with self._new_client() as client:
+                        response = await client.post(url, headers=headers, json=body)
         except TimeoutError:
             raise ProviderRequestError(f"no answer within {timeout:g} seconds") from None
         except httpx.HTTPError as exc:
@@ -575,6 +615,7 @@ class SemanticGenerator:
         # Rows a `when` condition excluded, per (entity, field): the run reports them so a
         # half-empty column reads as intent rather than as a silent failure.
         self.skipped: dict[tuple[str, str], int] = {}
+        self._consecutive_outages = 0
 
     # -- public generation API -------------------------------------------
 
@@ -641,23 +682,56 @@ class SemanticGenerator:
             for start in range(0, len(rows), chunk):
                 batch = rows[start : start + chunk]
                 if llm_fields:
-                    await asyncio.gather(
-                        *(
-                            self._fill_row(
-                                ename,
-                                start + offset,
-                                row,
-                                llm_fields,
-                                indexes,
-                                semaphore,
-                                on_row_filled,
-                            )
-                            for offset, row in enumerate(batch)
+                    await gather_or_cancel(
+                        self._fill_row(
+                            ename,
+                            start + offset,
+                            row,
+                            llm_fields,
+                            indexes,
+                            semaphore,
+                            on_row_filled,
                         )
+                        for offset, row in enumerate(batch)
                     )
                 yield ename, batch
 
-    # -- single-field regeneration (curation retry path) -----------------
+    # -- one field at a time (curation checks each value as it is written) --
+
+    def count_skipped(self, entity_name: str, field_name: str) -> None:
+        """Record that a ``when`` condition left ``field_name`` unset on one row."""
+        key = (entity_name, field_name)
+        self.skipped[key] = self.skipped.get(key, 0) + 1
+
+    async def generate_field(
+        self,
+        entity_name: str,
+        row_index: int,
+        row: dict[str, Any],
+        field_name: str,
+        related_rows: dict[str, dict[str, Any]],
+        semaphore: asyncio.Semaphore,
+    ) -> str:
+        """Generate one ``llm`` field of one row in place and return its value.
+
+        Args:
+            entity_name: The entity the row belongs to.
+            row_index: The row's position within the entity, for the failure report.
+            row: The row to fill; the fields this one references must already be set.
+            field_name: The ``llm`` field to generate.
+            related_rows: The row's resolved relation targets (from :meth:`related_rows`).
+            semaphore: Caps the calls in flight, shared by everything the run generates.
+
+        Raises:
+            FieldGenerationError: If every provider and retry is exhausted.
+            ProvidersUnavailableError: If that has now happened to too many fields in a row.
+        """
+        field_def = self.schema.entities[entity_name].fields[field_name]
+        assert isinstance(field_def, LLMField)
+        prompt = build_prompt(field_def, row, related_rows)
+        value = await self._generate_field(entity_name, row_index, field_name, prompt, semaphore)
+        row[field_name] = value
+        return value
 
     def relation_index(self, structural: GeneratedData) -> dict[str, dict[Any, dict[str, Any]]]:
         """Build the identifying-value index used to resolve relation targets.
@@ -691,6 +765,7 @@ class SemanticGenerator:
         attempt: int = 1,
         rejected_values: Sequence[str] = (),
         rejection_reason: str | None = None,
+        semaphore: asyncio.Semaphore | None = None,
     ) -> str:
         """Regenerate a single ``llm`` field of one row in place and return its value.
 
@@ -707,12 +782,14 @@ class SemanticGenerator:
             attempt: 1-based regeneration attempt number, driving temperature escalation.
             rejected_values: Previously rejected value(s), oldest first, as negative context.
             rejection_reason: Why the most recent attempt was rejected.
+            semaphore: Caps the calls in flight across the run; ``None`` applies no shared cap.
 
         Returns:
             The freshly generated value (also written to ``row[field_name]``).
 
         Raises:
             FieldGenerationError: If every provider and retry is exhausted.
+            ProvidersUnavailableError: If that has now happened to too many fields in a row.
         """
         field_def = self.schema.entities[entity_name].fields[field_name]
         assert isinstance(field_def, LLMField)  # curation only regenerates llm fields
@@ -724,9 +801,13 @@ class SemanticGenerator:
             rejection_reason=rejection_reason,
         )
         temperature = self.config.temperature_for_retry(attempt)
-        semaphore = asyncio.Semaphore(self.config.max_concurrency)
         value = await self._generate_field(
-            entity_name, 0, field_name, prompt, semaphore, temperature=temperature
+            entity_name,
+            0,
+            field_name,
+            prompt,
+            semaphore or asyncio.Semaphore(),
+            temperature=temperature,
         )
         row[field_name] = value
         return value
@@ -782,10 +863,9 @@ class SemanticGenerator:
                 continue
             if field_def.when is not None and not field_def.when.holds_for(row):
                 # The field does not apply to this row: leave it unset, spend nothing.
-                self.skipped[(ename, fname)] = self.skipped.get((ename, fname), 0) + 1
+                self.count_skipped(ename, fname)
                 continue
-            prompt = build_prompt(field_def, row, related)
-            row[fname] = await self._generate_field(ename, row_index, fname, prompt, semaphore)
+            await self.generate_field(ename, row_index, row, fname, related, semaphore)
         if on_row_filled is not None:
             on_row_filled(ename, row)
 
@@ -805,9 +885,12 @@ class SemanticGenerator:
                 the baseline (bulk-generation behaviour).
         """
         attempts: list[ProviderAttempt] = []
+        outage = True
         for spec in self.config.provider_chain():
             try:
-                return await self._generate_with_retry(spec, prompt, semaphore, temperature)
+                value = await self._generate_with_retry(spec, prompt, semaphore, temperature)
+                self._consecutive_outages = 0
+                return value
             except Exception as exc:  # noqa: BLE001 - recorded and surfaced structurally
                 _logger.info(
                     "provider exhausted: provider=%r model=%r error=%s",
@@ -815,12 +898,22 @@ class SemanticGenerator:
                     spec.model,
                     f"{type(exc).__name__}: {exc}",
                 )
+                outage = outage and isinstance(exc, ProviderRequestError) and exc.is_outage
                 attempts.append(
                     ProviderAttempt(provider=spec.provider, model=spec.model, error=str(exc))
                 )
-        raise FieldGenerationError(
+        error = FieldGenerationError(
             GenerationFailure(entity=ename, row_index=row_index, field=fname, attempts=attempts)
         )
+        # A refused prompt leaves the count alone: it says nothing about the server.
+        if outage:
+            self._consecutive_outages += 1
+            if self._consecutive_outages >= _MAX_CONSECUTIVE_OUTAGES:
+                raise ProvidersUnavailableError(
+                    f"stopped: no provider answered for {self._consecutive_outages} fields in a "
+                    f"row; the last one: {error}"
+                ) from error
+        raise error
 
     async def _generate_with_retry(
         self,
