@@ -13,10 +13,13 @@ behind this interface.
 
 from __future__ import annotations
 
+import gc
 import importlib.util
+import threading
 import unicodedata
+import weakref
 from dataclasses import dataclass
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Optional, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -56,21 +59,43 @@ class EmbeddingModel(Protocol):
 
 
 class _LazySentenceTransformer:
-    """Loads a ``sentence-transformers`` model on first use (never at import)."""
+    """Loads a ``sentence-transformers`` model on first use (never at import).
+
+    Runs in different threads may share one instance, so loading and encoding take a lock:
+    two first uses must not load twice, and the library does not promise that encoding is
+    thread-safe.
+    """
 
     def __init__(self, model_name: str) -> None:
         self._model_name = model_name
-        self._model: Optional[EmbeddingModel] = None
-
-    def _resolve(self) -> EmbeddingModel:
-        if self._model is None:
-            from sentence_transformers import SentenceTransformer  # lazy, optional dep
-
-            self._model = SentenceTransformer(self._model_name)
-        return self._model
+        self._model: Any = None
+        self._lock = threading.Lock()
 
     def encode(self, texts: list[str]) -> np.ndarray:
-        return np.asarray(self._resolve().encode(texts), dtype=np.float64)
+        """Return one float32 embedding row per text, the precision the model produces."""
+        with self._lock:
+            if self._model is None:
+                from sentence_transformers import SentenceTransformer  # lazy, optional dep
+
+                self._model = SentenceTransformer(self._model_name)
+            # One text at a time: padding a batch to its longest text costs far more memory
+            # than the weights, and on CPU it saves at most a few milliseconds per text.
+            return np.asarray(self._model.encode(texts, batch_size=1), dtype=np.float32)
+
+    def __del__(self) -> None:
+        # The library's model sits in a reference cycle, and the collector can take many runs
+        # to reach it: without this, a server piles up one dead model per run.
+        if self._model is not None:
+            self._model = None
+            gc.collect()
+
+
+# Weak, so components and concurrent runs share one model while any of them uses it, and an
+# idle server keeps none: loading it again takes a fraction of a second.
+_live_models: weakref.WeakValueDictionary[str, _LazySentenceTransformer] = (
+    weakref.WeakValueDictionary()
+)
+_live_models_lock = threading.Lock()
 
 
 def default_embedding_model(model_name: str = _DEFAULT_MODEL_NAME) -> EmbeddingModel:
@@ -80,7 +105,8 @@ def default_embedding_model(model_name: str = _DEFAULT_MODEL_NAME) -> EmbeddingM
         model_name: The ``sentence-transformers`` model identifier to load.
 
     Returns:
-        An :class:`EmbeddingModel` that loads the underlying weights on first encode, or a
+        An :class:`EmbeddingModel` that loads the underlying weights on first encode, the
+        same instance for every caller while one of them still holds it, or a
         :class:`~sdg.curation.lexical.LexicalModel` when ``sentence-transformers`` is not
         installed. An installed but broken package still raises on first encode: that is a
         fault to fix, not a choice to fall back from.
@@ -88,7 +114,11 @@ def default_embedding_model(model_name: str = _DEFAULT_MODEL_NAME) -> EmbeddingM
     # find_spec looks the package up without importing it (and torch with it).
     if importlib.util.find_spec("sentence_transformers") is None:
         return LexicalModel()
-    return _LazySentenceTransformer(model_name)
+    with _live_models_lock:
+        model = _live_models.get(model_name)
+        if model is None:
+            model = _live_models[model_name] = _LazySentenceTransformer(model_name)
+        return model
 
 
 def similarity_method(model: EmbeddingModel) -> str:
@@ -97,8 +127,12 @@ def similarity_method(model: EmbeddingModel) -> str:
 
 
 def _embed_one(model: EmbeddingModel, text: str) -> np.ndarray:
-    """Embed a single string and return a unit-normalised 1-D vector."""
-    matrix = np.asarray(model.encode([text]), dtype=np.float64)
+    """Embed a single string and return a unit-normalised 1-D vector.
+
+    Keeps the model's own precision: these vectors are stored for the whole run, and widening
+    float32 embeddings to float64 would double the store without adding information.
+    """
+    matrix = np.asarray(model.encode([text]))
     return _normalize(matrix[0])
 
 
@@ -166,7 +200,7 @@ class SemanticDeduplicator:
         """Build a deduplicator.
 
         Args:
-            model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
+            model: Embedding model; ``None`` uses the shared default (tests inject a stub).
             model_name: Identifier for the default model (ignored when ``model`` is given).
             threshold: Cosine similarity in ``[0.0, 1.0]`` above which a value is a duplicate;
                 ``None`` uses the default calibrated for the model in use.
@@ -220,7 +254,7 @@ class SemanticDeduplicator:
         stored = self._store.get((entity, field))
         peak = 0.0
         if stored:
-            peak = float(np.max(np.asarray(stored, dtype=np.float64) @ embedding))
+            peak = float(np.max(np.asarray(stored) @ embedding))
             if peak > self.threshold:
                 return DedupResult(is_duplicate=True, similarity=peak, embedding=embedding)
         crowded = self._crowded_opening(entity, field, value)

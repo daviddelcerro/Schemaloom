@@ -438,7 +438,8 @@ def generate_dataset(
         consistency_checker: Defaults to :class:`RuleConsistencyChecker`.
         diversity_analyzer: Diversity analyzer over ``embedding_model`` by default.
         embedding_model: Shared model for the default dedup/diversity components; ``None``
-            lets each build the default. Ignored for a component passed in explicitly.
+            uses the default one, loaded at most once. Ignored for a component passed in
+            explicitly.
         check_plausibility: Audit each structural batch for impossible field combinations
             (one extra LLM call per batch). Findings are reported in the summary; no row is
             ever discarded for them.

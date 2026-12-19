@@ -762,6 +762,29 @@ def test_with_the_extra_nothing_is_reported_as_degraded(
     assert all(event.event_type != EVENT_CURATION_DEGRADED for event in events)
 
 
+def test_a_default_run_loads_the_embedding_model_once(
+    tmp_path: Path, with_embeddings: list[str]
+) -> None:
+    """Dedup and diversity both need it, and each copy costs about 100 MB."""
+    summary, _ = _run_with_default_curation(tmp_path, EchoProvider())
+
+    assert summary.diversity  # both components did use the model
+    assert with_embeddings == ["all-MiniLM-L6-v2"]
+
+
+def test_a_structural_run_never_loads_the_embedding_model(
+    tmp_path: Path, with_embeddings: list[str]
+) -> None:
+    schema = copy.deepcopy(_SCHEMA)
+    del schema["entities"]["post"]
+    path = tmp_path / "structural.yaml"
+    path.write_text(yaml.safe_dump(schema, sort_keys=False), encoding="utf-8")
+
+    _run_with_default_curation(tmp_path, EchoProvider(), path)
+
+    assert with_embeddings == []
+
+
 def test_a_structural_schema_is_never_degraded(tmp_path: Path, without_embeddings: None) -> None:
     """Nothing is compared without llm fields, so a warning would be noise."""
     schema = copy.deepcopy(_SCHEMA)

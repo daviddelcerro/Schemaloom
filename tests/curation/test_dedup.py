@@ -5,11 +5,16 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from sdg.curation.dedup import SemanticDeduplicator
+from sdg.curation.dedup import SemanticDeduplicator, default_embedding_model
+from sdg.curation.diversity import DiversityAnalyzer
 from sdg.curation.lexical import LEXICAL_DEDUP_THRESHOLD
 
 
@@ -239,8 +244,6 @@ def test_thresholds_are_tunable_for_a_schema_that_wants_a_shared_prefix() -> Non
 
 
 def test_opening_share_outside_the_unit_interval_is_rejected() -> None:
-    import pytest
-
     with pytest.raises(ValueError, match="opening_share"):
         _lexical(opening_share=1.5)
 
@@ -275,6 +278,63 @@ def test_with_the_extra_dedup_uses_the_embedding_model(with_embeddings: list[str
     assert with_embeddings == []  # loading the weights waits for the first value
     dedup.check("ticket", "body", _NOTICE)
     assert with_embeddings == ["all-MiniLM-L6-v2"]
+
+
+def test_default_components_share_one_loaded_model(with_embeddings: list[str]) -> None:
+    dedup, diversity = SemanticDeduplicator(), DiversityAnalyzer()
+
+    dedup.check("ticket", "body", _NOTICE)
+    diversity.analyze("ticket", "body", ["one", "two"])
+
+    assert with_embeddings == ["all-MiniLM-L6-v2"]
+
+
+def test_concurrent_first_use_loads_the_model_once(
+    with_embeddings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs on the API server share the process, so their first values can race."""
+    fake = sys.modules["sentence_transformers"].SentenceTransformer
+    load = fake.__init__
+
+    def slow_load(self: object, name: str) -> None:
+        time.sleep(0.05)  # wide enough for every thread to arrive while the first one loads
+        load(self, name)
+
+    monkeypatch.setattr(fake, "__init__", slow_load)
+    runs = [SemanticDeduplicator() for _ in range(4)]
+
+    with ThreadPoolExecutor(len(runs)) as pool:
+        list(pool.map(lambda run: run.check("ticket", "body", _NOTICE), runs))
+
+    assert with_embeddings == ["all-MiniLM-L6-v2"]
+
+
+def test_the_model_is_freed_with_its_last_user(
+    with_embeddings: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real model is part of a reference cycle, so dropping it is not enough."""
+    fake = sys.modules["sentence_transformers"].SentenceTransformer
+    load = fake.__init__
+    loaded: list[weakref.ref] = []
+
+    def cyclic_load(self: object, name: str) -> None:
+        load(self, name)
+        self.card = self  # type: ignore[attr-defined]
+        loaded.append(weakref.ref(self))
+
+    monkeypatch.setattr(fake, "__init__", cyclic_load)
+    dedup = SemanticDeduplicator()
+    dedup.check("ticket", "body", _NOTICE)
+    assert loaded[0]() is not None
+
+    del dedup
+
+    assert loaded[0]() is None
+
+
+def test_stored_embeddings_keep_the_precision_of_the_model(with_embeddings: list[str]) -> None:
+    assert default_embedding_model().encode(["one"]).dtype == np.float32
+    assert SemanticDeduplicator().check("ticket", "body", _NOTICE).embedding.dtype == np.float32
 
 
 def test_an_explicit_threshold_wins_on_the_fallback(without_embeddings: None) -> None:

@@ -28,6 +28,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 
 from .dedup import (
+    _DEFAULT_MODEL_NAME,
     METHOD_LEXICAL,
     EmbeddingModel,
     _normalize,
@@ -36,7 +37,6 @@ from .dedup import (
 )
 from .lexical import LEXICAL_DIVERSITY_THRESHOLD
 
-_DEFAULT_MODEL_NAME = "all-MiniLM-L6-v2"
 _DEFAULT_THRESHOLD = 0.85
 _DEFAULT_PHRASE_LENGTH = 5
 _DEFAULT_REPETITION_RATIO = 0.25
@@ -113,7 +113,7 @@ class DiversityAnalyzer:
         """Build a diversity analyzer.
 
         Args:
-            model: Embedding model; ``None`` builds the default lazy model (tests inject a stub).
+            model: Embedding model; ``None`` uses the shared default (tests inject a stub).
             model_name: Identifier for the default model (ignored when ``model`` is given).
             threshold: Mean pairwise similarity in ``[0.0, 1.0]`` above which a batch is flagged;
                 ``None`` uses the default calibrated for the model in use.

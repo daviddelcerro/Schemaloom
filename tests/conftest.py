@@ -29,7 +29,7 @@ def with_embeddings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             loaded.append(name)
             self._index: dict[str, int] = {}
 
-        def encode(self, texts: list[str]) -> np.ndarray:
+        def encode(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
             matrix = np.zeros((len(texts), 256))
             for row, text in enumerate(texts):
                 matrix[row, self._index.setdefault(text, len(self._index))] = 1.0
