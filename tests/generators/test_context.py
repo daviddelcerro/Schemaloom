@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
+
 import pytest
 
 from sdg.generators.context import PromptContextError, build_prompt
@@ -20,6 +22,20 @@ def test_same_entity_reference_is_interpolated() -> None:
     result = build_prompt(field, row, related_rows={})
 
     assert result == "Write a bio for Ada Lovelace, aged 36."
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (datetime(2024, 1, 11, 14, 49, 45), "Sent 2024-01-11 14:49:45 (Thursday)."),
+        (date(2024, 1, 15), "Sent 2024-01-15 (Monday)."),
+        ("2024-01-15", "Sent 2024-01-15."),
+    ],
+)
+def test_a_date_is_interpolated_with_its_weekday(value: object, expected: str) -> None:
+    field = _llm_field("Sent {sent_at}.", ["sent_at"])
+
+    assert build_prompt(field, {"sent_at": value}, related_rows={}) == expected
 
 
 def test_cross_relation_reference_is_interpolated() -> None:

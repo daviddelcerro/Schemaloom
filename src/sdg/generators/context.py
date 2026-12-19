@@ -10,9 +10,14 @@ interpolating empty text — that state is an ordering bug, never user input.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
 from typing import Any
 
 from ..schema.models import ContextRef, LLMField
+
+# Spelled out because ``strftime("%A")`` follows the machine's locale, which would make the
+# same schema and seed produce different prompts on different machines.
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
 class PromptContextError(RuntimeError):
@@ -49,11 +54,22 @@ def build_prompt(
     prompt = field_def.prompt
     for ref in field_def.context:
         value = _resolve(ref, row, related_rows)
-        prompt = prompt.replace("{" + ref.raw + "}", str(value))
+        prompt = prompt.replace("{" + ref.raw + "}", _render(value))
     prompt += _condition_context(field_def, row)
     if rejected_values:
         prompt += _negative_context(rejected_values, rejection_reason)
     return prompt
+
+
+def _render(value: Any) -> str:
+    """Return ``value`` as prompt text, naming the weekday of a date.
+
+    Models write weekdays freely but compute them badly from a bare date ("Wednesday,
+    January 15" for a Monday). Given one, they can count from it.
+    """
+    if isinstance(value, date):  # datetime included
+        return f"{value} ({_WEEKDAYS[value.weekday()]})"
+    return str(value)
 
 
 def _condition_context(field_def: LLMField, row: dict[str, Any]) -> str:

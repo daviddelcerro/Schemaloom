@@ -7,6 +7,7 @@ is the shipped implementation (an LLM-judge could sit behind the same interface)
 The rule-based check requires each context reference flagged ``consistency_anchor`` in
 the schema to appear in the text. Anchoring is opt-in; matching is case- and accent-
 insensitive, and any meaningful token counts ("Ana García" is satisfied by "garcia").
+It also requires every weekday written next to a date to match the calendar.
 """
 
 from __future__ import annotations
@@ -16,9 +17,11 @@ import re
 import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Any, Optional
 
 from ..schema.models import ContextRef, LLMField
+from .weekdays import weekday_errors
 
 _logger = logging.getLogger(__name__)
 
@@ -82,11 +85,11 @@ def _tokens(normalized: str) -> list[str]:
 
 
 class RuleConsistencyChecker(ConsistencyChecker):
-    """Rule-based checker: anchor references must appear (fully or partially) in text.
+    """Rule-based checker: anchors must appear in the text, and weekdays must be real.
 
-    An anchor reference is one that carries the schema's ``consistency_anchor`` flag.
-    A field with no anchor references always passes — there is nothing structural to
-    contradict.
+    An anchor reference is one that carries the schema's ``consistency_anchor`` flag, and it
+    may appear fully or partially. Weekdays need no flag: one that the calendar denies is
+    wrong in any dataset.
     """
 
     def check(
@@ -96,7 +99,7 @@ class RuleConsistencyChecker(ConsistencyChecker):
         row: dict[str, Any],
         related_rows: dict[str, dict[str, Any]],
     ) -> ConsistencyResult:
-        """Verify each anchor reference's value appears in ``value``.
+        """Verify that ``value`` names every anchor and gives its dates the right weekday.
 
         See :meth:`ConsistencyChecker.check` for argument semantics.
         """
@@ -123,7 +126,28 @@ class RuleConsistencyChecker(ConsistencyChecker):
                         "appear in the generated text"
                     ),
                 )
+        # All at once, so that one regeneration can correct them all.
+        errors = list(weekday_errors(value, self._dates(field_def, row, related_rows)))
+        if errors:
+            return ConsistencyResult(ok=False, reason="; ".join(errors))
         return ConsistencyResult(ok=True)
+
+    @classmethod
+    def _dates(
+        cls,
+        field_def: LLMField,
+        row: dict[str, Any],
+        related_rows: dict[str, dict[str, Any]],
+    ) -> list[date]:
+        """Return the dates the text may be about: those in its context, else the row's own."""
+        in_context = [cls._resolve(ref, row, related_rows) for ref in field_def.context]
+        for values in (in_context, row.values()):
+            dates = [
+                v.date() if isinstance(v, datetime) else v for v in values if isinstance(v, date)
+            ]
+            if dates:
+                return dates
+        return []
 
     @staticmethod
     def _is_anchor(ref: ContextRef) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from sdg.curation.consistency import RuleConsistencyChecker
@@ -114,3 +115,34 @@ def test_an_anchor_that_cannot_be_resolved_is_reported_not_silently_skipped(capl
     assert result.ok  # nothing to compare against, so the value still passes
     assert "anchor not enforced" in caplog.text
     assert "author.full_name" in caplog.text
+
+
+_SENT = datetime(2024, 1, 11, 14, 49)
+
+
+def test_wrong_weekdays_fail_and_the_reason_gives_the_real_ones() -> None:
+    text = "It merges by Wednesday, January 15. Reply before Friday, January 18."
+    result = _check(_field(["sent_at"]), text, {"sent_at": _SENT})
+    assert not result.ok
+    assert "2024-01-15 is a Monday" in result.reason
+    assert "2024-01-18 is a Thursday" in result.reason
+
+
+def test_right_weekdays_pass() -> None:
+    text = "It merges by Monday, January 15."
+    assert _check(_field(["sent_at"]), text, {"sent_at": _SENT}).ok
+
+
+def test_weekdays_use_a_row_date_the_prompt_did_not_include() -> None:
+    result = _check(_field(["topic"]), "See you Friday, January 18.", {"topic": "x", "at": _SENT})
+    assert not result.ok
+
+
+def test_weekdays_accept_any_date_in_the_context() -> None:
+    row = {"opened": datetime(2023, 6, 1), "closed": datetime(2025, 6, 1)}
+    text = "Opened on Thursday, June 1."  # right for 2023, wrong for 2025
+    assert _check(_field(["opened", "closed"]), text, row).ok
+
+
+def test_weekdays_without_any_date_are_left_alone() -> None:
+    assert _check(_field(["topic"]), "See you Friday, January 18.", {"topic": "x"}).ok

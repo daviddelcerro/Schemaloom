@@ -358,6 +358,9 @@ review_text:
   no `a.b.c`). The dict form additionally accepts `consistency_anchor`.
 - `consistency_anchor: true` makes curation require that value to appear in the generated
   text, discarding and regenerating the row when it does not. Anchoring is opt-in.
+- A date reaches the prompt with its weekday, and curation rejects text whose weekdays do not
+  match the calendar ("Wednesday, January 15" when that is a Monday). It reads English and
+  Spanish dates; a missing year is taken as the one closest to the row's own dates.
 - `single_line: true` rejects text with a newline or over 300 characters — use it for
   subjects, titles and names, which a chat-tuned model will otherwise pad with line breaks.
   Other `llm` fields may hold up to 2000 characters, so ask for a length in the prompt.
