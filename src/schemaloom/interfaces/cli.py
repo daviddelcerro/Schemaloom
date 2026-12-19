@@ -251,7 +251,8 @@ def generate(
         "--target",
         help=(
             "Destination for a publishing format: a Hub repo (owner/name) for --format hf, "
-            "a SQLAlchemy URL for --format sql. Omit to stay local."
+            "a SQLAlchemy URL for --format sql (anything but a SQLite file needs the sql "
+            "extra). Omit to stay local."
         ),
     ),
     rows: Optional[list[str]] = typer.Option(

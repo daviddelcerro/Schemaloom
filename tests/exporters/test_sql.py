@@ -1,16 +1,28 @@
-"""Tests for the SQL exporter: derived (not inferred) column types, append, custom URL."""
+"""Tests for the SQL exporters: derived (not inferred) column types, append, targets.
+
+The SQLite file is written with the standard library and the rest through SQLAlchemy; the
+shared tests run on both, so a database does not depend on which one wrote it.
+"""
 
 from __future__ import annotations
 
-from datetime import datetime
+import sqlite3
+import sys
+from collections.abc import Callable
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
 
+from schemaloom.exporters.base import Exporter
 from schemaloom.exporters.sql import SQLExporter
+from schemaloom.exporters.sqlite import SQLiteExporter, sqlite_path
 from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.pipeline import _sql_exporter_factory
 from schemaloom.schema import load_schema_from_dict
-from schemaloom.schema.types import derive_types
+from schemaloom.schema.types import ColumnType, LogicalType, derive_types
 
 _SCHEMA = {
     "name": "s",
@@ -54,8 +66,22 @@ def _rows() -> list[dict]:
     return StructuralGenerator(load_schema_from_dict(_SCHEMA), seed=3).generate_all()["person"]
 
 
-def test_columns_come_from_the_schema_not_the_data(tmp_path: Path) -> None:
-    with SQLExporter(tmp_path, _types()) as exporter:
+Make = Callable[[Path], Exporter]
+
+
+def _with_sqlalchemy(directory: Path) -> Exporter:
+    return SQLExporter(_types(), url=f"sqlite:///{(directory / 'dataset.db').as_posix()}")
+
+
+@pytest.fixture(params=["sqlite3", "sqlalchemy"])
+def make(request: pytest.FixtureRequest) -> Make:
+    if request.param == "sqlalchemy":
+        return _with_sqlalchemy
+    return lambda directory: SQLiteExporter(directory, _types())
+
+
+def test_columns_come_from_the_schema_not_the_data(tmp_path: Path, make: Make) -> None:
+    with make(tmp_path) as exporter:
         exporter.write("person", _rows())
 
     engine = create_engine(f"sqlite:///{(tmp_path / 'dataset.db').as_posix()}")
@@ -69,9 +95,9 @@ def test_columns_come_from_the_schema_not_the_data(tmp_path: Path) -> None:
     assert columns["joined"] == "DATETIME"
 
 
-def test_rows_round_trip_with_their_python_types(tmp_path: Path) -> None:
+def test_rows_round_trip_with_their_python_types(tmp_path: Path, make: Make) -> None:
     rows = _rows()
-    with SQLExporter(tmp_path, _types()) as exporter:
+    with make(tmp_path) as exporter:
         exporter.write("person", rows)
 
     # Read back through the reflected table, so the declared column types (not raw SQLite
@@ -89,9 +115,9 @@ def test_rows_round_trip_with_their_python_types(tmp_path: Path) -> None:
     assert isinstance(first["joined"], datetime)
 
 
-def test_batches_append_rather_than_replace(tmp_path: Path) -> None:
+def test_batches_append_rather_than_replace(tmp_path: Path, make: Make) -> None:
     rows = _rows()
-    with SQLExporter(tmp_path, _types()) as exporter:
+    with make(tmp_path) as exporter:
         exporter.write("person", rows[:2])
         exporter.write("person", rows[2:])
 
@@ -103,17 +129,117 @@ def test_batches_append_rather_than_replace(tmp_path: Path) -> None:
     assert count == len(rows)
 
 
-def test_custom_url_is_used_instead_of_the_default_file(tmp_path: Path) -> None:
-    target = tmp_path / "custom.sqlite"
-    with SQLExporter(tmp_path, _types(), url=f"sqlite:///{target.as_posix()}") as exporter:
+def test_both_exporters_write_the_same_database(tmp_path: Path) -> None:
+    dumps = []
+    for name, exporter in (
+        ("a", SQLiteExporter(tmp_path / "a", _types())),
+        ("b", _with_sqlalchemy(tmp_path / "b")),
+    ):
+        (tmp_path / name).mkdir()
+        with exporter:
+            exporter.write("person", _rows())
+        connection = sqlite3.connect(tmp_path / name / "dataset.db")
+        dumps.append(connection.execute("SELECT * FROM person").fetchall())
+        connection.close()
+
+    assert dumps[0] == dumps[1]
+
+
+def test_empty_batch_writes_nothing(tmp_path: Path) -> None:
+    with SQLiteExporter(tmp_path, _types()) as exporter:
+        exporter.write("person", [])
+
+    assert not (tmp_path / "dataset.db").exists()
+
+
+def test_awkward_names_and_values_are_stored(tmp_path: Path) -> None:
+    text_column = ColumnType(LogicalType.STRING)
+    columns = {'say "hi"': text_column, "order": text_column, "when": text_column}
+    row = {'say "hi"': "x'); DROP TABLE t; --", "order": Decimal("1.50"), "when": date(2024, 1, 2)}
+    with SQLiteExporter(tmp_path, {"select": columns}) as exporter:
+        exporter.write("select", [row, dict.fromkeys(columns)])
+
+    connection = sqlite3.connect(tmp_path / "dataset.db")
+    stored = connection.execute('SELECT * FROM "select"').fetchall()
+    connection.close()
+    assert stored == [("x'); DROP TABLE t; --", "1.50", "2024-01-02"), (None, None, None)]
+
+
+def test_a_failed_batch_leaves_the_earlier_ones(tmp_path: Path) -> None:
+    rows = _rows()
+    with SQLiteExporter(tmp_path, _types()) as exporter:
+        exporter.write("person", rows[:2])
+        with pytest.raises(OverflowError):
+            exporter.write("person", [rows[2], {**rows[3], "age": 2**70}])
+
+    connection = sqlite3.connect(tmp_path / "dataset.db")
+    assert connection.execute("SELECT COUNT(*) FROM person").fetchone() == (2,)
+    connection.close()
+
+
+# ---------------------------------------------------------------------------
+# Which exporter serves which target
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("sqlite:///dataset.db", "dataset.db"),
+        ("sqlite:///C:/my data/d.db", "C:/my data/d.db"),
+        ("sqlite:///a%20b.db", "a b.db"),
+        ("sqlite:////abs/d.db", "/abs/d.db"),
+        ("sqlite://", None),
+        ("sqlite:///", None),
+        ("sqlite:///:memory:", None),
+        ("sqlite:///d.db?timeout=5", None),
+        ("sqlite+pysqlite:///d.db", None),
+        ("postgresql://host/db", None),
+    ],
+)
+def test_sqlite_path(url: str, expected: str | None) -> None:
+    assert sqlite_path(url) == (Path(expected) if expected else None)
+
+
+def test_a_sqlite_target_needs_no_sqlalchemy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "sqlalchemy", None)
+    monkeypatch.delitem(sys.modules, "schemaloom.exporters.sql")
+    target = tmp_path / "new folder" / "custom.sqlite"
+
+    with _sql_exporter_factory(tmp_path, _types(), f"sqlite:///{target.as_posix()}")() as exporter:
         exporter.write("person", _rows())
 
     assert target.exists()
     assert not (tmp_path / "dataset.db").exists()
 
 
-def test_empty_batch_writes_nothing(tmp_path: Path) -> None:
-    with SQLExporter(tmp_path, _types()) as exporter:
-        exporter.write("person", [])
+def test_another_database_without_the_extra_says_what_to_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "sqlalchemy", None)
+    monkeypatch.delitem(sys.modules, "schemaloom.exporters.sql")
 
-    assert not (tmp_path / "dataset.db").exists()
+    with pytest.raises(ValueError, match=r"schemaloom\[sql\]") as excinfo:
+        _sql_exporter_factory(tmp_path, _types(), "postgresql://u:hunter2@host/db")
+    assert "hunter2" not in str(excinfo.value)
+
+
+def test_plain_postgres_urls_use_the_driver_in_the_extra() -> None:
+    assert SQLExporter(_types(), url="postgresql://host/db")._engine.driver == "psycopg"
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("mysql://u:hunter2@host/db", "driver 'MySQLdb' is not installed"),
+        ("nonsense://u:hunter2@host/db", "not valid"),
+        ("hunter2", "not valid"),
+        ("postgresql://u:hunter2@host:port/db", "not valid"),
+    ],
+)
+def test_a_bad_url_fails_early_without_being_quoted(url: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message) as excinfo:
+        SQLExporter(_types(), url=url)
+    assert "hunter2" not in str(excinfo.value)

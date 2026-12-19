@@ -37,6 +37,7 @@ from .exporters.base import Exporter
 from .exporters.csv import CsvExporter
 from .exporters.json_array import JsonArrayExporter
 from .exporters.jsonl import JsonlExporter
+from .exporters.sqlite import SQLiteExporter, sqlite_path
 from .generators.llm import (
     FieldGenerationError,
     GenerationFailure,
@@ -52,8 +53,8 @@ from .schema.types import ColumnType, derive_types
 
 _DEFAULT_BATCH_SIZE = 50
 
-# Core (always-available) formats. Typed formats (``parquet``, ``hf``) are optional extras,
-# imported lazily so this module never pulls pyarrow/datasets.
+# Core (always-available) formats. ``parquet``, ``hf`` and external ``sql`` databases are
+# optional extras, imported lazily so this module never pulls pyarrow/datasets/sqlalchemy.
 _CORE_EXPORTERS: dict[str, type[Exporter]] = {
     "jsonl": JsonlExporter,
     "csv": CsvExporter,
@@ -66,10 +67,6 @@ _KNOWN_FORMATS = tuple(_CORE_EXPORTERS) + _TYPED_FORMATS
 
 def _load_typed_exporter(output_format: str) -> type[Exporter]:
     """Import a typed exporter class lazily, raising a clear error if its extra is missing."""
-    if output_format == "sql":
-        from .exporters.sql import SQLExporter  # sqlalchemy is a core dependency
-
-        return SQLExporter
     if output_format == "parquet":
         try:
             from .exporters.parquet import ParquetExporter
@@ -87,6 +84,23 @@ def _load_typed_exporter(output_format: str) -> type[Exporter]:
             "`pip install schemaloom[hf]`"
         ) from exc
     return HFExporter
+
+
+def _sql_exporter_factory(
+    out_dir: Path, column_types: dict[str, dict[str, ColumnType]], target: Union[str, None]
+) -> Callable[[], Exporter]:
+    """Return the factory for ``sql``: the standard library for a SQLite file, else SQLAlchemy."""
+    path = sqlite_path(target) if target else None
+    if not target or path is not None:
+        return lambda: SQLiteExporter(out_dir, column_types, path=path)
+    try:
+        from .exporters.sql import SQLExporter
+    except ImportError as exc:  # sqlalchemy not installed
+        raise ValueError(
+            "writing to a database URL needs the 'sql' extra; install it with "
+            '`pip install "schemaloom[sql]"`'
+        ) from exc
+    return lambda: SQLExporter(column_types, url=target)
 
 
 def _build_exporter_factory(
@@ -110,11 +124,11 @@ def _build_exporter_factory(
         return lambda: core_cls(out_dir)
 
     column_types: dict[str, dict[str, ColumnType]] = derive_types(schema)
+    if output_format == "sql":
+        return _sql_exporter_factory(out_dir, column_types, output_target)
     typed_cls = _load_typed_exporter(output_format)
     if output_format == "parquet":
         return lambda: typed_cls(out_dir, column_types)
-    if output_format == "sql":
-        return lambda: typed_cls(out_dir, column_types, url=output_target)
     card_metadata = {
         "schema": schema.name,
         "seed": seed if seed is not None else schema.seed,

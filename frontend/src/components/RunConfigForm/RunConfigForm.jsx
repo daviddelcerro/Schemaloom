@@ -43,7 +43,7 @@ const OUTPUT_TARGETS = {
   sql: {
     label: "Database URL",
     placeholder: "postgresql+psycopg://user@host/db",
-    hint: "Empty writes dataset.db (SQLite) in the run's output directory.",
+    hint: "Empty writes dataset.db (SQLite) in the run's output directory. Other databases need the sql extra on the server.",
     validate: (value) =>
       value.includes("://") ? null : "Use a SQLAlchemy URL, e.g. sqlite:///dataset.db.",
   },

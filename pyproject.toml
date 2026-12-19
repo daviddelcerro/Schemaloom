@@ -31,7 +31,6 @@ dependencies = [
     "typer>=0.12",
     "fastapi",
     "uvicorn",
-    "sqlalchemy",
     "pyyaml",
 ]
 
@@ -53,6 +52,12 @@ hf = [
     "datasets",
     "huggingface_hub",
 ]
+# Only for external databases: SQLite files need nothing. 2.1 is the first version whose plain
+# ``postgresql://`` URLs use psycopg 3.
+sql = [
+    "sqlalchemy>=2.1",
+    "psycopg[binary]",
+]
 dev = [
     "pytest",
     "ruff",
@@ -62,6 +67,8 @@ dev = [
     "pyarrow",
     "datasets",
     "huggingface_hub",
+    "sqlalchemy>=2.1",
+    "psycopg[binary]",
 ]
 
 [project.scripts]

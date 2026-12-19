@@ -39,6 +39,7 @@ The core install is light. Extras add what not everyone needs:
 | `embeddings` | Semantic de-duplication and diversity metrics (`sentence-transformers`, which brings in PyTorch). Recommended for any schema with `llm` fields. |
 | `parquet` | Parquet export. |
 | `hf` | Hugging Face Datasets export and Hub upload. |
+| `sql` | Writing to Postgres (driver included) or to another database through SQLAlchemy. SQLite files need no extra. |
 | `dev` | Everything above plus the test, lint and build tools. |
 
 ```bash
@@ -112,11 +113,13 @@ repeatable), `--format` (`jsonl`, `csv`, `json`, `parquet`, `hf`, `sql`), `--tar
 output. The command exits non-zero only
 if an entity delivered zero usable rows.
 
-`parquet` and `hf` are optional extras (`pip install schemaloom[parquet]`
-/ `[hf]`); `sql` needs nothing extra and writes a SQLite `dataset.db` in the output
-directory unless `--target` names another database:
+`parquet` and `hf` are optional extras (`pip install "schemaloom[parquet]"` / `[hf]`). `sql`
+writes a SQLite `dataset.db` in the output directory, or the file that `--target
+sqlite:///path.db` names, with nothing to install. Any other database needs the `sql` extra,
+which includes the Postgres driver:
 
 ```bash
+pip install "schemaloom[sql]"
 schemaloom generate examples/schemas/people.yaml --format sql --target postgresql+psycopg://user@host/db
 ```
 

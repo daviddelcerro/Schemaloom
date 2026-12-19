@@ -1,5 +1,8 @@
 """SQL exporter: one table per entity in any SQLAlchemy-supported database.
 
+Plain SQLite files do not come here: :mod:`schemaloom.exporters.sqlite` writes them without
+SQLAlchemy.
+
 Column types come from the schema-derived :class:`~schemaloom.schema.types.ColumnType` map, not
 inferred per batch, so a run's tables have the schema's shape. Each batch is one committed
 multi-row ``INSERT``; nothing beyond the current batch is held in memory.
@@ -8,14 +11,13 @@ Committed batches survive a failed run, exactly like the rows a file exporter ha
 flushed — the run summary is what says whether the dataset is complete.
 
 ``sqlalchemy`` is imported at module level, and this module is imported lazily by the
-pipeline, so nothing pays for it unless this format is selected.
+pipeline, so nothing needs it unless the target is an external database.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -30,6 +32,7 @@ from sqlalchemy import (
     create_engine,
     insert,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..schema.types import ColumnType, LogicalType
 from .base import Exporter
@@ -44,43 +47,34 @@ _SQL_TYPES = {
     LogicalType.DATETIME: DateTime,
 }
 
-_DEFAULT_DB_FILENAME = "dataset.db"
-
 
 class SQLExporter(Exporter):
-    """Writes each entity's rows to its own table, a committed INSERT per batch.
+    """Writes each entity's rows to its own table, a committed INSERT per batch."""
 
-    Attributes:
-        output_dir: Directory holding the default SQLite file (created on first write).
-        url: The SQLAlchemy URL rows are written to.
-    """
-
-    def __init__(
-        self,
-        output_dir: Union[str, Path],
-        types: dict[str, dict[str, ColumnType]],
-        *,
-        url: Optional[str] = None,
-    ) -> None:
+    def __init__(self, types: dict[str, dict[str, ColumnType]], *, url: str) -> None:
         """Create an exporter (no database connection until the first write).
 
         Args:
-            output_dir: Directory for the default SQLite database file.
             types: Schema-derived ``{entity: {column: ColumnType}}`` map; fixes each
                 table's columns and must match the row keys.
-            url: SQLAlchemy URL to write to (e.g. ``postgresql+psycopg://...``). Defaults
-                to a ``dataset.db`` SQLite file inside ``output_dir``.
+            url: SQLAlchemy URL to write to (e.g. ``postgresql+psycopg://...``).
+
+        Raises:
+            ValueError: If the URL is not usable or its database driver is not installed.
+                The message never repeats the URL, which may carry a password.
         """
-        self.output_dir = Path(output_dir)
-        self.url = url or self._default_url()
         self._types = types
         self._metadata = MetaData()
-        self._engine: Optional[Engine] = None
         self._tables: dict[str, Table] = {}
-
-    def _default_url(self) -> str:
-        """Return the SQLite URL for the default database file inside ``output_dir``."""
-        return f"sqlite:///{(self.output_dir / _DEFAULT_DB_FILENAME).as_posix()}"
+        try:
+            self._engine: Engine = create_engine(url)
+        except ModuleNotFoundError as exc:
+            raise ValueError(f"the database driver {exc.name!r} is not installed") from None
+        except (SQLAlchemyError, ValueError):
+            raise ValueError(
+                "the database URL is not valid; use a SQLAlchemy URL such as "
+                "postgresql+psycopg://user@host/db or sqlite:///dataset.db"
+            ) from None
 
     def table_for(self, entity: str) -> str:
         """Return the table name ``entity`` is written to (whether or not it exists)."""
@@ -91,22 +85,12 @@ class SQLExporter(Exporter):
         if not rows:
             return
         table = self._ensure_table(entity)
-        with self._get_engine().begin() as connection:
+        with self._engine.begin() as connection:
             connection.execute(insert(table), [dict(row) for row in rows])
 
     def close(self) -> None:
         """Release the connection pool. Safe to call more than once."""
-        if self._engine is not None:
-            self._engine.dispose()
-            self._engine = None
-
-    def _get_engine(self) -> Engine:
-        """Return the engine, creating it (and the output directory) on first use."""
-        if self._engine is None:
-            # SQLite does not create missing parent directories for its file.
-            self.output_dir.mkdir(parents=True, exist_ok=True)
-            self._engine = create_engine(self.url)
-        return self._engine
+        self._engine.dispose()
 
     def _ensure_table(self, entity: str) -> Table:
         """Return the entity's table, issuing ``CREATE TABLE IF NOT EXISTS`` once."""
@@ -123,6 +107,6 @@ class SQLExporter(Exporter):
                     for name, col in columns.items()
                 ),
             )
-            table.create(self._get_engine(), checkfirst=True)
+            table.create(self._engine, checkfirst=True)
             self._tables[entity] = table
         return table
