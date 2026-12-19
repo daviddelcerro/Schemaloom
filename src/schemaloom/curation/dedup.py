@@ -154,6 +154,31 @@ def _opening(value: str, chars: int) -> str:
     return "".join(kept[:chars]) if len(kept) >= chars else ""
 
 
+class _VectorStore:
+    """Accepted vectors of one field in a single array that doubles as it fills.
+
+    Comparing against a list would copy every stored vector into a new array on each check.
+    """
+
+    def __init__(self, first: np.ndarray) -> None:
+        self._rows = np.empty((16, first.shape[0]), dtype=first.dtype)
+        self._count = 0
+        self.add(first)
+
+    def add(self, vector: np.ndarray) -> None:
+        """Append one vector."""
+        if self._count == len(self._rows):
+            grown = np.empty((2 * self._count, self._rows.shape[1]), dtype=self._rows.dtype)
+            grown[: self._count] = self._rows
+            self._rows = grown
+        self._rows[self._count] = vector
+        self._count += 1
+
+    def peak_similarity(self, vector: np.ndarray) -> float:
+        """Return the highest dot product between ``vector`` and the stored ones."""
+        return float(np.max(self._rows[: self._count] @ vector))
+
+
 @dataclass(frozen=True)
 class DedupResult:
     """The outcome of checking one value against previously accepted values.
@@ -230,8 +255,8 @@ class SemanticDeduplicator:
         self.opening_chars = opening_chars
         self.opening_min = opening_min
         self.opening_share = opening_share
-        # (entity, field) -> stacked unit-normalised embeddings of accepted values.
-        self._store: dict[tuple[str, str], list[np.ndarray]] = {}
+        # (entity, field) -> unit-normalised embeddings of accepted values.
+        self._store: dict[tuple[str, str], _VectorStore] = {}
         # (entity, field) -> how many accepted short values began with each opening.
         self._openings: dict[tuple[str, str], dict[str, int]] = {}
 
@@ -253,8 +278,8 @@ class SemanticDeduplicator:
         embedding = _embed_one(self._model, value)
         stored = self._store.get((entity, field))
         peak = 0.0
-        if stored:
-            peak = float(np.max(np.asarray(stored) @ embedding))
+        if stored is not None:
+            peak = stored.peak_similarity(embedding)
             if peak > self.threshold:
                 return DedupResult(is_duplicate=True, similarity=peak, embedding=embedding)
         crowded = self._crowded_opening(entity, field, value)
@@ -298,7 +323,11 @@ class SemanticDeduplicator:
             value: The accepted text. Omitting it keeps the embedding store correct but
                 leaves the opening rule with nothing to compare against.
         """
-        self._store.setdefault((entity, field), []).append(embedding)
+        stored = self._store.get((entity, field))
+        if stored is None:
+            self._store[(entity, field)] = _VectorStore(embedding)
+        else:
+            stored.add(embedding)
         if value and len(value.split()) <= self.short_max_words:
             opening = _opening(value, self.opening_chars)
             if opening:

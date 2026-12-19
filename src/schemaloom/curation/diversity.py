@@ -149,6 +149,7 @@ class DiversityAnalyzer:
         values: list[str],
         *,
         structural_values: Iterable[object] = (),
+        embeddings: Optional[Sequence[np.ndarray]] = None,
     ) -> DiversityMetrics:
         """Compute diversity metrics for one batch (fewer than two values reports zero).
 
@@ -159,6 +160,8 @@ class DiversityAnalyzer:
             structural_values: Values the rows already carry (their own fields and those of
                 the rows they relate to). Any phrase built from these words is the schema
                 being honoured, not the model repeating itself, so it is not reported.
+            embeddings: Unit-normalised embeddings of ``values``, in the same order and from
+                this analyzer's model, when the caller already has them. ``None`` computes them.
 
         Returns:
             The batch's :class:`DiversityMetrics`.
@@ -177,8 +180,11 @@ class DiversityAnalyzer:
 
         minimum = max(2, math.ceil(count * self.repetition_ratio))
         phrases = self._repeated_phrases(values, structural_values, minimum)
-        matrix = np.asarray(self._model.encode(values), dtype=np.float64)
-        unit = np.vstack([_normalize(row) for row in matrix])
+        if embeddings is None:
+            matrix = np.asarray(self._model.encode(values), dtype=np.float64)
+            unit = np.vstack([_normalize(row) for row in matrix])
+        else:
+            unit = np.asarray(embeddings, dtype=np.float64)
         similarity = unit @ unit.T
         # Upper triangle excluding the diagonal: each unordered pair exactly once.
         pairs = similarity[np.triu_indices(count, k=1)]

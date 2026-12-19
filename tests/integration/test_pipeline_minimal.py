@@ -8,12 +8,14 @@ relates into it, with ``post_id`` in the prompt so distinct posts produce distin
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 import yaml
@@ -797,3 +799,177 @@ def test_a_structural_schema_is_never_degraded(tmp_path: Path, without_embedding
     assert summary.similarity_method is None
     assert "degraded" not in summary.format_summary()
     assert all(event.event_type != EVENT_CURATION_DEGRADED for event in events)
+
+
+# ---------------------------------------------------------------------------
+# Work that must not be repeated
+# ---------------------------------------------------------------------------
+
+
+def _write(tmp_path: Path, raw: dict[str, Any]) -> Path:
+    path = tmp_path / "schema.yaml"
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    return path
+
+
+class _FailingProvider:
+    """Echoes the prompt, or raises ``error`` for the calls ``fails`` picks; records calls."""
+
+    def __init__(self, error: Exception, fails: Any) -> None:
+        self._error, self._fails = error, fails
+        self.prompts: list[str] = []
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.prompts.append(prompt)
+        if self._fails(len(self.prompts)):
+            raise self._error
+        await asyncio.sleep(0.01)
+        return prompt
+
+
+def _quick_config(**kwargs: Any) -> LLMGenerationConfig:
+    return LLMGenerationConfig(provider="p", model="m", retry_base_delay_seconds=0, **kwargs)
+
+
+def test_parents_with_text_are_counted_once_however_many_child_batches_follow(
+    tmp_path: Path,
+) -> None:
+    raw = copy.deepcopy(_SCHEMA)
+    raw["entities"]["user"]["fields"] |= {
+        "state": {
+            "generation_type": "rule",
+            "rule": "categorical",
+            "choices": ["on", "off"],
+            "weights": [0.5, 0.5],
+        },
+        "bio": {
+            "generation_type": "llm",
+            "prompt": "{user_id} biography",
+            "context": ["user_id"],
+            "when": {"field": "state", "in": ["on"]},
+        },
+    }
+    events: list[ProgressEvent] = []
+    summary = generate_dataset(
+        _write(tmp_path, raw),
+        tmp_path / "out",
+        provider_config=_quick_config(),
+        provider=EchoProvider(),
+        embedding_model=_HashEmbeddingModel(),
+        batch_size=2,
+        progress=events.append,
+    )
+
+    users = [
+        json.loads(line)
+        for line in (tmp_path / "out" / "user.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    off = sum(user["state"] == "off" for user in users)
+    assert 0 < off < len(users)
+    assert summary.skipped_by_condition == {"user": {"bio": off}}
+    assert summary.never_applicable_fields() == []
+    generated = [e for e in events if e.event_type == "row_generated"]
+    assert sum(e.payload["entity"] == "user" for e in generated) == len(users)
+
+
+def test_one_refused_field_does_not_make_the_other_rows_generate_twice(tmp_path: Path) -> None:
+    provider = _FailingProvider(
+        llm_module.ProviderRequestError("refused", status=400), lambda call: call == 1
+    )
+    summary = generate_dataset(
+        _write(tmp_path, _SCHEMA),
+        tmp_path / "out",
+        provider_config=_quick_config(),
+        provider=provider,
+        embedding_model=_HashEmbeddingModel(),
+    )
+
+    assert summary.rows_per_entity["post"] == 8
+    assert [(f.entity, f.row_index, f.field) for f in summary.failures] == [("post", 0, "body")]
+    # Eight rows, plus one more attempt for the refused one.
+    assert len(provider.prompts) == 9
+
+
+def test_the_run_stops_when_the_server_is_down_and_keeps_exported_batches(tmp_path: Path) -> None:
+    raw = copy.deepcopy(_SCHEMA)
+    raw["entities"]["post"]["count"] = 500
+    provider = _FailingProvider(llm_module.ProviderRequestError("down"), lambda call: call > 20)
+    with pytest.raises(llm_module.ProvidersUnavailableError, match="down"):
+        generate_dataset(
+            _write(tmp_path, raw),
+            tmp_path / "out",
+            provider_config=_quick_config(max_retries=0),
+            provider=provider,
+            embedding_model=_HashEmbeddingModel(),
+            batch_size=10,
+        )
+
+    lines = (tmp_path / "out" / "post.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 20
+    assert len(provider.prompts) < 60
+
+
+def test_refused_prompts_never_stop_a_run(tmp_path: Path) -> None:
+    raw = copy.deepcopy(_SCHEMA)
+    raw["entities"]["post"]["count"] = 60
+    provider = _FailingProvider(
+        llm_module.ProviderRequestError("refused", status=400), lambda call: True
+    )
+    summary = generate_dataset(
+        _write(tmp_path, raw),
+        tmp_path / "out",
+        provider_config=_quick_config(),
+        provider=provider,
+        embedding_model=_HashEmbeddingModel(),
+    )
+
+    assert summary.rows_per_entity["post"] == 0
+    assert summary.failure_count == 60
+
+
+def test_diversity_reuses_the_embeddings_dedup_computed(tmp_path: Path) -> None:
+    class CountingModel(_HashEmbeddingModel):
+        encoded = 0
+
+        def encode(self, texts: list[str]) -> np.ndarray:
+            self.encoded += len(texts)
+            return super().encode(texts)
+
+    model = CountingModel()
+    summary = generate_dataset(
+        _write(tmp_path, _SCHEMA),
+        tmp_path / "out",
+        provider_config=_quick_config(),
+        provider=EchoProvider(),
+        embedding_model=model,
+    )
+
+    assert model.encoded == 8
+    assert summary.diversity[0].mean_similarity == 0.0
+
+
+def test_one_connection_pool_serves_the_run_and_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients: list[httpx.AsyncClient] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["messages"][-1]["content"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": prompt}}]})
+
+    def new_client(self: llm_module.HTTPProvider) -> httpx.AsyncClient:
+        clients.append(httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+        return clients[-1]
+
+    monkeypatch.setattr(llm_module.HTTPProvider, "_new_client", new_client)
+    summary = generate_dataset(
+        _write(tmp_path, _SCHEMA),
+        tmp_path / "out",
+        provider_config=LLMGenerationConfig(
+            provider="openai", model="m", api_base="http://localhost:1/v1"
+        ),
+        embedding_model=_HashEmbeddingModel(),
+    )
+
+    assert summary.rows_per_entity["post"] == 8
+    assert [client.is_closed for client in clients] == [True]

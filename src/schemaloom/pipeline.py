@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field, replace
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
@@ -475,6 +476,8 @@ def generate_dataset(
         ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or a
             ``row_overrides`` entry names an unknown entity or a non-positive count. Also if
             the schema has ``llm`` fields and the default model has no base URL to run on.
+        ProvidersUnavailableError: If too many fields in a row find every provider down.
+            Batches already exported stay on disk.
     """
     if output_format not in _KNOWN_FORMATS:
         raise ValueError(
@@ -485,10 +488,13 @@ def generate_dataset(
     _apply_row_overrides(schema, row_overrides)
     structural_gen = StructuralGenerator(schema, seed=seed)
     has_llm_fields = any(_llm_field_order(schema, name) for name in schema.entities)
-    if provider is None and has_llm_fields:
-        HTTPProvider().require_endpoint(
-            provider_config.provider, provider_config.model, provider_config.api_base
-        )
+    own_provider: Optional[HTTPProvider] = None
+    if provider is None:
+        provider = own_provider = HTTPProvider()
+        if has_llm_fields:
+            own_provider.require_endpoint(
+                provider_config.provider, provider_config.model, provider_config.api_base
+            )
     semantic_gen = SemanticGenerator(schema, provider_config, provider)
     out_dir = Path(output_dir)
     make_exporter = _build_exporter_factory(
@@ -500,6 +506,8 @@ def generate_dataset(
         output_target=output_target,
     )
 
+    # Both defaults compare texts with the same model, so diversity can use dedup's embeddings.
+    share_embeddings = deduplicator is None and diversity_analyzer is None
     validator = validator if validator is not None else FieldValidator()
     deduplicator = (
         deduplicator if deduplicator is not None else SemanticDeduplicator(model=embedding_model)
@@ -551,7 +559,13 @@ def generate_dataset(
         # Relation targets are complete before their children generate, so each entity's
         # parent vocabulary is computed once and reused across its batches.
         parent_values: dict[str, list[object]] = {}
-        with make_exporter() as exporter:
+        # Accepted rows by identifying value, grown as they are accepted. An entity cannot
+        # relate to itself, so a batch never needs its own rows here.
+        index = semantic_gen.relation_index(generated)
+        async with AsyncExitStack() as stack:
+            if own_provider is not None:
+                await stack.enter_async_context(own_provider)
+            exporter = stack.enter_context(make_exporter())
             for entity_name, batch in structural_gen.iter_batches(batch_size):
                 # Graceful cancellation at the batch boundary: never abandon a batch mid-write.
                 if cancel_check():
@@ -559,15 +573,15 @@ def generate_dataset(
                     break
                 start_index = rows_per_entity[entity_name]
                 batch_failures = await _fill_batch(
-                    semantic_gen, schema, entity_name, generated, batch, start_index, progress
+                    semantic_gen, schema, entity_name, index, batch, start_index, progress
                 )
                 failures.extend(batch_failures)
 
-                accepted, batch_discards = await _curate_batch(
+                accepted, batch_discards, embeddings = await _curate_batch(
                     semantic_gen=semantic_gen,
                     schema=schema,
                     entity_name=entity_name,
-                    generated=generated,
+                    index=index,
                     batch=batch,
                     validator=validator,
                     deduplicator=deduplicator,
@@ -586,6 +600,7 @@ def generate_dataset(
                         entity_name,
                         accepted,
                         parent_values[entity_name],
+                        embeddings if share_embeddings else None,
                     )
                 )
 
@@ -609,6 +624,8 @@ def generate_dataset(
 
                 exporter.write(entity_name, accepted)
                 generated[entity_name].extend(accepted)
+                for name, rows in semantic_gen.relation_index({entity_name: accepted}).items():
+                    index[name].update(rows)
                 rows_per_entity[entity_name] += len(accepted)
                 rows_processed[entity_name] += len(batch)
                 progress(
@@ -699,7 +716,7 @@ async def _curate_batch(
     semantic_gen: SemanticGenerator,
     schema: Schema,
     entity_name: str,
-    generated: GeneratedData,
+    index: dict[str, dict[Any, dict]],
     batch: list[dict],
     validator: FieldValidator,
     deduplicator: SemanticDeduplicator,
@@ -707,8 +724,8 @@ async def _curate_batch(
     max_retries: int,
     stats: _CurationStats,
     progress: ProgressEmitter = _noop_emitter,
-) -> tuple[list[dict], list[DiscardRecord]]:
-    """Curate one batch, returning the accepted rows and any discards.
+) -> tuple[list[dict], list[DiscardRecord], dict[str, list[Any]]]:
+    """Curate one batch: the accepted rows, any discards, and the accepted values' embeddings.
 
     Rows are curated in order so an accepted row is registered with the deduplicator before
     a later row in the same batch is checked against it.
@@ -720,15 +737,10 @@ async def _curate_batch(
         # Structural-only entity: nothing to curate, but still report each row for preview.
         for row in batch:
             progress(_row_accepted_event(entity_name, row.get(id_field), row))
-        return list(batch), []
-
-    # Index target relations plus this entity's rows so far and the batch, so cross-relation
-    # context resolves for every row being curated.
-    index_source: GeneratedData = dict(generated)
-    index_source[entity_name] = generated[entity_name] + batch
-    index = semantic_gen.relation_index(index_source)
+        return list(batch), [], {}
 
     accepted: list[dict] = []
+    embeddings: dict[str, list[Any]] = {}
     discards: list[DiscardRecord] = []
     for row in batch:
         row_id = row.get(id_field)
@@ -751,6 +763,7 @@ async def _curate_batch(
         if outcome.ok:
             for field_name, embedding in outcome.embeddings.items():
                 value = row.get(field_name)
+                embeddings.setdefault(field_name, []).append(embedding)
                 deduplicator.register(
                     entity_name, field_name, embedding, value if isinstance(value, str) else ""
                 )
@@ -787,7 +800,7 @@ async def _curate_batch(
                 reason=outcome.reason,
             )
         )
-    return accepted, discards
+    return accepted, discards, embeddings
 
 
 async def _curate_row(
@@ -887,7 +900,7 @@ async def _curate_field(
 
     Gates run cheapest-first and short-circuit: dedup embedding is computed only after
     validation passes, consistency only after dedup passes. The field is regenerated in
-    place between failed attempts; an exhausted regeneration leaves the value unchanged.
+    place between failed attempts; one that exhausts every provider ends the attempts.
     The value is inspected ``max_retries + 1`` times, so ``regenerate_field`` runs at most
     ``max_retries`` times before the row is discarded.
     """
@@ -954,8 +967,9 @@ async def _curate_field(
                     rejection_reason=last_reason,
                 )
             except FieldGenerationError:
-                # Providers exhausted; keep the old value so the next attempt re-evaluates it.
-                pass
+                # Every provider already spent its own retries on this, and the value has not
+                # changed, so another round would only fail the same way.
+                break
     return _FieldOutcome(ok=False, check=last_check, reason=last_reason)
 
 
@@ -965,8 +979,13 @@ def _measure_diversity(
     entity_name: str,
     accepted: list[dict],
     parent_values: Sequence[object] = (),
+    embeddings: Optional[dict[str, list[Any]]] = None,
 ) -> list[DiversityMetrics]:
-    """Measure per-field diversity over the accepted rows of a batch."""
+    """Measure per-field diversity over the accepted rows of a batch.
+
+    ``embeddings`` are the accepted values' own, per field and in row order, if they come from
+    the analyzer's model; ``None`` has the analyzer compute them.
+    """
     llm_fields = set(_llm_field_order(schema, entity_name))
     # What the rows already say. A phrase built from these words is the schema being
     # honoured (two issues of one project naming that project), not the model repeating
@@ -985,7 +1004,13 @@ def _measure_diversity(
         if not values:
             continue
         metrics.append(
-            analyzer.analyze(entity_name, field_name, values, structural_values=structural_values)
+            analyzer.analyze(
+                entity_name,
+                field_name,
+                values,
+                structural_values=structural_values,
+                **({} if embeddings is None else {"embeddings": embeddings[field_name]}),
+            )
         )
     return metrics
 
@@ -1006,84 +1031,24 @@ def _parent_values(schema: Schema, entity_name: str, generated: GeneratedData) -
     ]
 
 
-def _relation_targets(schema: Schema, entity_name: str) -> set[str]:
-    """Return every entity ``entity_name`` reaches transitively through relations.
-
-    These must be fully generated for cross-relation context resolution. ``entity_name``
-    itself is excluded — its rows are supplied as the batch being filled.
-    """
-    seen: set[str] = set()
-    stack = [entity_name]
-    while stack:
-        current = stack.pop()
-        for rel in schema.entities[current].relations.values():
-            if rel.entity not in seen:
-                seen.add(rel.entity)
-                stack.append(rel.entity)
-    seen.discard(entity_name)
-    return seen
-
-
 async def _fill_batch(
     semantic_gen: SemanticGenerator,
     schema: Schema,
     entity_name: str,
-    generated: GeneratedData,
+    index: dict[str, dict[Any, dict]],
     batch: list[dict],
     start_index: int,
     progress: ProgressEmitter = _noop_emitter,
 ) -> list[GenerationFailure]:
-    """Fill one batch's ``llm`` fields, returning any per-field failures.
+    """Fill one batch's ``llm`` fields, returning one failure per row left incomplete.
 
-    The fast path fills the whole batch concurrently; since the generator raises on the
-    first field to exhaust every provider, a failure falls back to a row-by-row retry so
-    every failing row is recorded and the rest still fill. Emits a ``row_generated`` event
-    per filled row so the UI can advance during generation.
+    Emits a ``row_generated`` event per filled row so the UI can advance during generation.
     """
     id_field = next(iter(schema.entities[entity_name].fields))
 
     def _on_row_filled(ename: str, row: dict) -> None:
         progress(ProgressEvent(EVENT_ROW_GENERATED, {"entity": ename, "row_id": row.get(id_field)}))
 
-    targets = _relation_targets(schema, entity_name)
-    scoped: GeneratedData = {name: generated[name] for name in targets}
-    scoped[entity_name] = batch
-    try:
-        await semantic_gen.generate_all(scoped, on_row_filled=_on_row_filled)
-        return []
-    except FieldGenerationError:
-        return await _fill_row_by_row(
-            semantic_gen,
-            schema,
-            entity_name,
-            generated,
-            batch,
-            targets,
-            start_index,
-            _on_row_filled,
-        )
-
-
-async def _fill_row_by_row(
-    semantic_gen: SemanticGenerator,
-    schema: Schema,
-    entity_name: str,
-    generated: GeneratedData,
-    batch: list[dict],
-    targets: set[str],
-    start_index: int,
-    on_row_filled: Callable[[str, dict], None] | None = None,
-) -> list[GenerationFailure]:
-    """Fill a batch one row at a time, collecting a failure per unfillable row."""
-    target_view: GeneratedData = {name: generated[name] for name in targets}
-    failures: list[GenerationFailure] = []
-    for offset, row in enumerate(batch):
-        scoped: GeneratedData = dict(target_view)
-        scoped[entity_name] = [row]
-        try:
-            await semantic_gen.generate_all(scoped, on_row_filled=on_row_filled)
-        except FieldGenerationError as exc:
-            if exc.failure.entity != entity_name:
-                continue
-            failures.append(replace(exc.failure, row_index=start_index + offset))
-    return failures
+    return await semantic_gen.fill_batch(
+        entity_name, batch, index, start_index=start_index, on_row_filled=_on_row_filled
+    )

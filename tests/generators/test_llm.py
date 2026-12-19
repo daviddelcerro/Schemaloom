@@ -659,3 +659,38 @@ def test_no_condition_means_no_skips() -> None:
     asyncio.run(generator.generate_all(structural))
 
     assert generator.skipped == {}
+
+
+def test_a_failure_stops_the_rows_still_in_flight() -> None:
+    class FirstFails:
+        finished = 0
+        calls = 0
+
+        async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderRequestError("refused", status=400)
+            await asyncio.sleep(0.02)
+            self.finished += 1
+            return prompt
+
+    schema = load_schema_from_dict(_ordered_llm_schema())
+    provider = FirstFails()
+
+    async def run() -> None:
+        with pytest.raises(FieldGenerationError):
+            await SemanticGenerator(schema, _config(), provider).generate_all(
+                StructuralGenerator(schema).generate_all()
+            )
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert provider.finished == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "outage"),
+    [(None, True), (401, True), (429, True), (503, True), (400, False), (404, False)],
+)
+def test_only_errors_about_the_server_count_as_an_outage(status: int | None, outage: bool) -> None:
+    assert ProviderRequestError("x", status=status).is_outage is outage

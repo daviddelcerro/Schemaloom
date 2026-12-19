@@ -350,3 +350,18 @@ def test_importing_the_package_never_imports_the_embedding_library() -> None:
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
 
     assert subprocess.run([sys.executable, "-c", code], env=env, check=False).returncode == 0
+
+
+def test_every_stored_value_is_still_compared_after_the_store_grows() -> None:
+    class OneHot:
+        def encode(self, texts: list[str]) -> np.ndarray:
+            return np.eye(64, dtype=np.float32)[[int(text) for text in texts]]
+
+    dedup = SemanticDeduplicator(model=OneHot())
+    for number in range(40):
+        result = dedup.check("e", "f", str(number))
+        assert not result.is_duplicate
+        dedup.register("e", "f", result.embedding)
+
+    assert all(dedup.check("e", "f", str(number)).is_duplicate for number in range(40))
+    assert not dedup.check("e", "f", "41").is_duplicate

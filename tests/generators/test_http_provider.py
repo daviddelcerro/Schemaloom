@@ -418,3 +418,19 @@ def test_a_server_of_your_own_needs_no_key(
 def test_an_unknown_provider_lists_the_known_ones() -> None:
     with pytest.raises(MissingEndpointError, match="openai, anthropic, gemini, ollama"):
         HTTPProvider().require_endpoint("mistral", "m", None)
+
+
+def test_calls_inside_the_context_share_one_client_and_later_ones_still_work() -> None:
+    provider = HTTPProvider(httpx.MockTransport(lambda request: _chat("ok")))
+
+    async def run() -> None:
+        async with provider:
+            client = provider._client
+            assert client is not None
+            for _ in range(2):
+                assert await provider.generate("hi", model="m", api_base=_LOCAL) == "ok"
+                assert provider._client is client
+        assert client.is_closed
+        assert await provider.generate("hi", model="m", api_base=_LOCAL) == "ok"
+
+    asyncio.run(run())

@@ -620,15 +620,17 @@ class StructuralGenerator:
             if forbidden_from is None:
                 index = int(rng.integers(target_count))
             else:
-                blocked = chosen_index[forbidden_from]
-                allowed = [i for i in range(target_count) if i != blocked]
-                if not allowed:
+                if target_count < 2:
                     raise UnsatisfiableConstraintError(
                         f"Entity {ename!r}: relation {rname!r} must differ from relation "
                         f"{forbidden_from!r}, but target entity {target_entity!r} offers no "
                         "alternative row"
                     )
-                index = allowed[int(rng.integers(len(allowed)))]
+                # Drawn among the other rows, then shifted past the blocked one: same draw as
+                # picking from a list of the allowed rows, without building it for every row.
+                index = int(rng.integers(target_count - 1))
+                if index >= chosen_index[forbidden_from]:
+                    index += 1
             return index, target_rows[index][id_field]
 
         return sample

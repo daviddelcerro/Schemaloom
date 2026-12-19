@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from schemaloom.curation.diversity import DiversityAnalyzer
 
@@ -180,3 +181,16 @@ def test_with_the_extra_diversity_uses_the_embedding_model(with_embeddings: list
     assert analyzer.similarity_method == "embeddings"
     assert analyzer.threshold == 0.85
     assert analyzer.analyze("t", "body", ["one", "two"]).mean_similarity == 0.0
+
+
+def test_given_embeddings_replace_encoding_and_give_the_same_metrics() -> None:
+    values = ["h1", "h2", "v1"]
+    analyzer = _analyzer()
+    expected = analyzer.analyze("post", "body", values)
+    raw = analyzer._model.encode(values)
+    unit = [row / np.linalg.norm(row) for row in raw]
+
+    analyzer._model = None  # encoding again would fail
+    metrics = analyzer.analyze("post", "body", values, embeddings=unit)
+    assert metrics.mean_similarity == pytest.approx(expected.mean_similarity)
+    assert metrics.median_similarity == pytest.approx(expected.median_similarity)
