@@ -109,6 +109,13 @@ class GenericProvider:
         return "A generic announcement about nothing in particular."
 
 
+class LabelledProvider:
+    """Labels every value with the name of the field it fills (``body``)."""
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        return f"Body: {prompt}"
+
+
 class MetaThenCleanProvider:
     """Leaks meta-commentary on the initial fill, then answers clean on regeneration.
 
@@ -226,6 +233,20 @@ def test_validation_failures_discard_rows_and_are_reported(tmp_path: Path) -> No
     # is indistinguishable from an entity the schema never declared.
     assert (out_dir / "post.jsonl").read_text(encoding="utf-8") == ""
     assert len(_read_jsonl(out_dir / "user.jsonl")) == 5
+
+
+def test_a_value_labelled_with_its_field_name_is_discarded(tmp_path: Path) -> None:
+    summary = generate_dataset(
+        _write_schema(tmp_path),
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(max_retries=0),
+        provider=LabelledProvider(),
+        **_curation_kwargs(_HashEmbeddingModel()),
+    )
+
+    assert summary.discards_by_check("post") == {"validation": 8}
+    assert all("echoes the field name 'body'" in d.reason for d in summary.discards)
 
 
 def test_consistency_failures_discard_rows_and_are_reported(tmp_path: Path) -> None:

@@ -48,6 +48,7 @@ entities:
         hours_peak: [9, 10, 11, 14, 15, 16]
       subject:
         generation_type: llm
+        single_line: true
         prompt: >-
           Write a concise email subject line for a message from {sender.full_name}
           to {recipient.full_name} in the context of the {sender.department} team.

@@ -2,9 +2,10 @@
 
 Pure string inspection (no embeddings, no network). Each check returns a
 :class:`ValidationResult` with a specific reason string that feeds the run summary and
-regeneration. Checks: non-empty/length, single-line (when flagged), and four families of
-chat-model leaks — meta-commentary preambles, unfilled ``[placeholders]``, markdown
-artifacts, and trailing self-commentary — each an injectable regex list.
+regeneration. Checks: non-empty/length, single-line (when flagged), the field's own name
+echoed as a label, and four families of chat-model leaks — meta-commentary preambles, unfilled
+``[placeholders]``, markdown artifacts, and trailing self-commentary — each an injectable regex
+list.
 """
 
 from __future__ import annotations
@@ -15,26 +16,42 @@ from typing import Optional
 
 _DEFAULT_MAX_LENGTH = 2000
 
+# What a chat-tuned model says when it answers the request instead of writing the value.
+_OFFER = (
+    r"(?:here(?:'s| is| are| you go)\b"
+    r"|(?:i(?:'d| would) be )?(?:happy|glad) to (?:help|assist|write|draft|create|generate|provide)\b"
+    r"|i(?:'ll| will| can) (?:help|assist|write|draft|create|generate|provide)\b"
+    r"|let me (?:help|write|draft|create|generate|provide)\b)"
+)
+
 # Meta-commentary preambles a chat-tuned model prepends to an answer. Each pattern is
 # anchored at the start (after optional quoting/whitespace) and matched
-# case-insensitively; extend this list to catch new leak shapes.
+# case-insensitively; extend this list to catch new leak shapes. An agreeable opener counts
+# only when an offer follows it, because people also write "Absolutely love this kettle".
 DEFAULT_META_COMMENTARY_PATTERNS: tuple[str, ...] = (
-    r"sure[,!.\s]",
-    r"certainly[,!.\s]",
-    r"of course[,!.\s]",
-    r"absolutely[,!.\s]",
-    r"here(?:'s| is| you go)\b",
-    r"i can (?:help|assist)\b",
-    r"i'd be happy to\b",
-    r"i would be happy to\b",
-    r"as (?:an|a) (?:ai|language model)\b",
+    rf"(?:sure(?: thing)?|certainly|of course|absolutely)\b[\s,!.:\u2013\u2014-]*{_OFFER}",
+    r"here(?:'s| is)\b(?! (?:the (?:thing|deal|problem|catch)|why|what|how|where|hoping)\b)",
+    r"here you go\b",
+    r"i can (?:help|assist)(?: you)? with (?:this|that|your request|writing|drafting|creating)\b",
+    r"i(?:'d| would) be (?:happy|glad) to (?:help|assist|write|draft|create|generate|provide)\b",
+    r"as an? (?:large )?language model\b",
+    r"as an ai(?: (?:language model|assistant|model))?(?:,| i\b)",
     r"below is\b",
     r"the following is\b",
 )
 
-# Unfilled template placeholders: any [bracketed] span, e.g. "[Project Name]",
-# "[Date]", "[Your Job Title]", "[insert date]". Matched anywhere in the value.
-DEFAULT_PLACEHOLDER_PATTERNS: tuple[str, ...] = (r"\[[^\]]+\]",)
+# Unfilled template placeholders, e.g. "[Project Name]", "[Date]", "[insert date]". Any
+# [bracketed] span counts, whatever its language, except shapes that people do write:
+# numbers, dates and citations ("[3]"), ticket ids ("[ENG-12]"), log levels, "[sic]", and an
+# index attached to a word ("items[i]"). Matched anywhere in the value.
+DEFAULT_PLACEHOLDER_PATTERNS: tuple[str, ...] = (
+    r"(?<!\w)\[(?!(?:"
+    r"v?\d[\w.:/-]*(?:, ?\d+)*"
+    r"|[a-z]+-\d+"
+    r"|trace|debug|info|warn|warning|error|critical|fatal"
+    r"|sic"
+    r")\])[^\]]+\]",
+)
 
 # Markdown bold markers in a plain-text field, e.g. a leading "**Subject:**" or
 # "**Label:**" heading. Anchored at the start (after optional quoting/whitespace).
@@ -74,6 +91,22 @@ def _passed() -> ValidationResult:
 
 def _failed(reason: str) -> ValidationResult:
     return ValidationResult(ok=False, reason=reason)
+
+
+def _echoes_field_name(value: str, field_name: str) -> bool:
+    """Whether ``value`` labels itself with the field's name or only names the task.
+
+    Catches ``"Subject: ..."``, ``"Subject line: ..."`` and ``"Subject line generation"`` for a
+    field called ``subject``. Built from the schema's own field name, so no label of any
+    particular domain is written here. A qualified name also matches by its last word
+    (``email_subject`` by ``"Subject:"``).
+    """
+    words = [re.escape(word) for word in re.split(r"[\W_]+", field_name) if word]
+    if not words:
+        return False
+    label = rf"(?:{r'[ _]'.join(words)}|{words[-1]})(?: (?:line|text))?"
+    echo = rf"{_META_PREFIX}{label}(?:\s*:|(?: generation)?[\"'.\s]*$)"
+    return re.match(echo, value, re.IGNORECASE) is not None
 
 
 class FieldValidator:
@@ -144,12 +177,16 @@ class FieldValidator:
         head = _META_PREFIX if prefix else ""
         return [re.compile(head + src, re.IGNORECASE) for src in sources]
 
-    def validate(self, value: object, *, single_line: bool = False) -> ValidationResult:
+    def validate(
+        self, value: object, *, single_line: bool = False, field_name: Optional[str] = None
+    ) -> ValidationResult:
         """Validate one generated field value (cheapest checks first, short-circuiting).
 
         Args:
             value: The generated value; anything not a non-blank string fails the check.
             single_line: When true, reject a literal newline (the field's schema flag).
+            field_name: The field's schema name; when given, a value that echoes it as a
+                label is rejected.
 
         Returns:
             A :class:`ValidationResult`; its ``reason`` is specific enough for the summary.
@@ -163,6 +200,12 @@ class FieldValidator:
 
         if single_line and ("\n" in value or "\r" in value):
             return _failed("value contains a newline but the field is marked single_line")
+
+        if field_name is not None and _echoes_field_name(value, field_name):
+            return _failed(f"value echoes the field name {field_name!r} instead of its content")
+
+        # Models write both apostrophes; the patterns only spell the straight one.
+        value = value.replace("\u2019", "'")
 
         for pattern in self._meta_patterns:
             if pattern.match(value):

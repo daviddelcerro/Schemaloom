@@ -882,7 +882,9 @@ async def _curate_field(
     rejected_values: list[str] = []
     for attempt in range(max_retries + 1):
         value = row.get(field_name)
-        validation = validator.validate(value, single_line=field_def.single_line)
+        validation = validator.validate(
+            value, single_line=field_def.single_line, field_name=field_name
+        )
         if not validation.ok:
             last_check, last_reason = _CHECK_VALIDATION, validation.reason or last_reason
             _log_check(entity_name, row_id, field_name, _CHECK_VALIDATION, False, last_reason)

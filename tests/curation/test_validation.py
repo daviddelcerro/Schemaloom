@@ -83,6 +83,40 @@ def test_each_meta_commentary_pattern_fails(value: str) -> None:
     assert "meta-commentary" in result.reason
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Absolutely love this kettle, best purchase this year.",
+        "Absolutely! Would buy again.",
+        "Of course the battery died after a week.",
+        "Sure, it is cheap, but it works.",
+        "Certainly the best meal of the trip.",
+        "Here's the thing: it leaks.",
+        "I can help your team ship faster.",
+        "I'd be happy to recommend this hotel.",
+        "As an AI engineer, I have led two launches.",
+    ],
+)
+def test_ordinary_openers_are_not_meta_commentary(value: str) -> None:
+    assert _validator().validate(value).ok
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Sure here's a review.",
+        "Of course! I'd be happy to write that.",
+        "Absolutely \u2014 here is the text.",
+        "Here\u2019s the message you asked for.",
+        "As an AI, I cannot have opinions.",
+    ],
+)
+def test_meta_commentary_variants_fail(value: str) -> None:
+    result = _validator().validate(value)
+    assert not result.ok
+    assert "meta-commentary" in result.reason
+
+
 def test_meta_commentary_matches_behind_leading_quote() -> None:
     # Models sometimes wrap the leaked preamble in quotes.
     result = _validator().validate('"Sure, here is the text."')
@@ -114,6 +148,65 @@ def test_unfilled_placeholder_fails_with_clean_counterexample() -> None:
     assert "placeholder" in bad.reason
     # Passing case: the same sentence with the detail actually filled in.
     assert _validator().validate("Please review the Helios proposal by Friday.").ok
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "See ticket [ENG-12] for details.",
+        "As shown before [3], the effect holds [4, 5].",
+        "[2024-03-06] Restarted the service.",
+        "[ERROR] Connection refused.",
+        "They wrote 'recieve' [sic].",
+        "It fails when items[i] is empty.",
+    ],
+)
+def test_ordinary_brackets_are_not_placeholders(value: str) -> None:
+    assert _validator().validate(value).ok
+
+
+@pytest.mark.parametrize(
+    "slot", ["[Date]", "[insert date]", "[YOUR NAME]", "[Name 1]", "[Nombre del proyecto]"]
+)
+def test_placeholder_slots_fail_next_to_ordinary_brackets(slot: str) -> None:
+    result = _validator().validate(f"Ticket [ENG-12] is assigned to {slot}.")
+    assert not result.ok
+    assert "placeholder" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("subject", "Subject: Budget review"),
+        ("subject", "Subject line: Budget review"),
+        ("subject", "Subject line generation"),
+        ("subject", '"Subject line"'),
+        ("email_subject", "Subject: Budget review"),
+        ("review_text", "Review text: Loved it."),
+        ("título", "Título: El faro"),
+    ],
+)
+def test_field_name_echo_fails(field_name: str, value: str) -> None:
+    result = _validator().validate(value, field_name=field_name)
+    assert not result.ok
+    assert "echoes the field name" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("subject", "Subject matter experts needed on Friday"),
+        ("subject", "Engineering update: sprint review"),
+        ("review_text", "Great kettle: boils fast."),
+        ("bug_summary", "Bug: the export button does nothing"),
+    ],
+)
+def test_field_name_in_ordinary_text_passes(field_name: str, value: str) -> None:
+    assert _validator().validate(value, field_name=field_name).ok
+
+
+def test_field_name_echo_needs_the_field_name() -> None:
+    assert _validator().validate("Subject: Budget review").ok
 
 
 def test_markdown_artifact_prefix_fails_with_clean_counterexample() -> None:
