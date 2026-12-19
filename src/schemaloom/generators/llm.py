@@ -21,15 +21,16 @@ import asyncio
 import logging
 import re
 import ssl
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Protocol, TypeVar, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .._concurrency import gather_or_cancel
 from ..schema.models import LLMField, Schema
 from .context import build_prompt
 from .endpoint import (
@@ -46,8 +47,6 @@ from .endpoint import (
 from .structural import GeneratedData
 
 _logger = logging.getLogger(__name__)
-
-_T = TypeVar("_T")
 
 _DEFAULT_MAX_CONCURRENCY = 8
 
@@ -580,22 +579,6 @@ def strip_reasoning(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def _gather_or_cancel(coroutines: Iterable[Coroutine[Any, Any, _T]]) -> list[_T]:
-    """Run ``coroutines`` together; if one raises, stop the rest before re-raising.
-
-    ``asyncio.gather`` alone leaves the others running, still calling the provider and
-    writing to rows the caller has moved on from.
-    """
-    tasks = [asyncio.ensure_future(coroutine) for coroutine in coroutines]
-    try:
-        return await asyncio.gather(*tasks)
-    except BaseException:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
-
-
 class SemanticGenerator:
     """Fills the ``llm`` fields of structurally generated rows.
 
@@ -699,7 +682,7 @@ class SemanticGenerator:
             for start in range(0, len(rows), chunk):
                 batch = rows[start : start + chunk]
                 if llm_fields:
-                    await _gather_or_cancel(
+                    await gather_or_cancel(
                         self._fill_row(
                             ename,
                             start + offset,
@@ -713,58 +696,42 @@ class SemanticGenerator:
                     )
                 yield ename, batch
 
-    async def fill_batch(
+    # -- one field at a time (curation checks each value as it is written) --
+
+    def count_skipped(self, entity_name: str, field_name: str) -> None:
+        """Record that a ``when`` condition left ``field_name`` unset on one row."""
+        key = (entity_name, field_name)
+        self.skipped[key] = self.skipped.get(key, 0) + 1
+
+    async def generate_field(
         self,
         entity_name: str,
-        batch: list[dict[str, Any]],
-        index: dict[str, dict[Any, dict[str, Any]]],
-        *,
-        start_index: int = 0,
-        on_row_filled: Callable[[str, dict[str, Any]], None] | None = None,
-    ) -> list[GenerationFailure]:
-        """Fill the ``llm`` fields of one entity's rows in place, reporting failures.
-
-        Unlike :meth:`generate_all`, a field that exhausts every provider does not stop the
-        other rows: its row keeps that field and the later ones unset.
+        row_index: int,
+        row: dict[str, Any],
+        field_name: str,
+        related_rows: dict[str, dict[str, Any]],
+        semaphore: asyncio.Semaphore,
+    ) -> str:
+        """Generate one ``llm`` field of one row in place and return its value.
 
         Args:
-            entity_name: The entity the rows belong to.
-            batch: The rows to fill.
-            index: The relation targets by identifying value (see :meth:`relation_index`).
-            start_index: Position of ``batch[0]`` within the entity, for the failures.
-            on_row_filled: Optional callback ``(entity_name, row)`` per completed row.
-
-        Returns:
-            One failure per row that could not be completed, in row order.
+            entity_name: The entity the row belongs to.
+            row_index: The row's position within the entity, for the failure report.
+            row: The row to fill; the fields this one references must already be set.
+            field_name: The ``llm`` field to generate.
+            related_rows: The row's resolved relation targets (from :meth:`related_rows`).
+            semaphore: Caps the calls in flight, shared by everything the run generates.
 
         Raises:
-            ProvidersUnavailableError: If too many fields in a row find every provider down.
+            FieldGenerationError: If every provider and retry is exhausted.
+            ProvidersUnavailableError: If that has now happened to too many fields in a row.
         """
-        entity = self.schema.entities[entity_name]
-        llm_fields = [
-            fname
-            for fname in self.schema.field_order(entity_name)
-            if isinstance(entity.fields[fname], LLMField)
-        ]
-        if not llm_fields:
-            return []
-        semaphore = asyncio.Semaphore(self.config.max_concurrency)
-
-        async def fill(row_index: int, row: dict[str, Any]) -> GenerationFailure | None:
-            try:
-                await self._fill_row(
-                    entity_name, row_index, row, llm_fields, index, semaphore, on_row_filled
-                )
-            except FieldGenerationError as exc:
-                return exc.failure
-            return None
-
-        outcomes = await _gather_or_cancel(
-            fill(start_index + offset, row) for offset, row in enumerate(batch)
-        )
-        return [failure for failure in outcomes if failure is not None]
-
-    # -- single-field regeneration (curation retry path) -----------------
+        field_def = self.schema.entities[entity_name].fields[field_name]
+        assert isinstance(field_def, LLMField)
+        prompt = build_prompt(field_def, row, related_rows)
+        value = await self._generate_field(entity_name, row_index, field_name, prompt, semaphore)
+        row[field_name] = value
+        return value
 
     def relation_index(self, structural: GeneratedData) -> dict[str, dict[Any, dict[str, Any]]]:
         """Build the identifying-value index used to resolve relation targets.
@@ -798,6 +765,7 @@ class SemanticGenerator:
         attempt: int = 1,
         rejected_values: Sequence[str] = (),
         rejection_reason: str | None = None,
+        semaphore: asyncio.Semaphore | None = None,
     ) -> str:
         """Regenerate a single ``llm`` field of one row in place and return its value.
 
@@ -814,6 +782,7 @@ class SemanticGenerator:
             attempt: 1-based regeneration attempt number, driving temperature escalation.
             rejected_values: Previously rejected value(s), oldest first, as negative context.
             rejection_reason: Why the most recent attempt was rejected.
+            semaphore: Caps the calls in flight across the run; ``None`` applies no shared cap.
 
         Returns:
             The freshly generated value (also written to ``row[field_name]``).
@@ -832,9 +801,13 @@ class SemanticGenerator:
             rejection_reason=rejection_reason,
         )
         temperature = self.config.temperature_for_retry(attempt)
-        semaphore = asyncio.Semaphore(self.config.max_concurrency)
         value = await self._generate_field(
-            entity_name, 0, field_name, prompt, semaphore, temperature=temperature
+            entity_name,
+            0,
+            field_name,
+            prompt,
+            semaphore or asyncio.Semaphore(),
+            temperature=temperature,
         )
         row[field_name] = value
         return value
@@ -890,10 +863,9 @@ class SemanticGenerator:
                 continue
             if field_def.when is not None and not field_def.when.holds_for(row):
                 # The field does not apply to this row: leave it unset, spend nothing.
-                self.skipped[(ename, fname)] = self.skipped.get((ename, fname), 0) + 1
+                self.count_skipped(ename, fname)
                 continue
-            prompt = build_prompt(field_def, row, related)
-            row[fname] = await self._generate_field(ename, row_index, fname, prompt, semaphore)
+            await self.generate_field(ename, row_index, row, fname, related, semaphore)
         if on_row_filled is not None:
             on_row_filled(ename, row)
 

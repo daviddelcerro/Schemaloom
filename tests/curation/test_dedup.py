@@ -365,3 +365,24 @@ def test_every_stored_value_is_still_compared_after_the_store_grows() -> None:
 
     assert all(dedup.check("e", "f", str(number)).is_duplicate for number in range(40))
     assert not dedup.check("e", "f", "41").is_duplicate
+
+
+def test_an_unregistered_value_blocks_nothing() -> None:
+    class OneHot:
+        def encode(self, texts: list[str]) -> np.ndarray:
+            return np.eye(8, dtype=np.float32)[[int(text[-1]) for text in texts]]
+
+    dedup = SemanticDeduplicator(model=OneHot())
+    values = [f"Clockwork {number}" for number in range(3)]
+    for value in values:
+        dedup.register("e", "f", dedup.check("e", "f", value).embedding, value)
+    assert "opening" in (dedup.check("e", "f", "Clockwork 5").reason or "")
+
+    dedup.unregister("e", "f", dedup.check("e", "f", values[0]).embedding, values[0])
+    assert not dedup.check("e", "f", values[0]).is_duplicate
+    assert not dedup.check("e", "f", "Clockwork 5").is_duplicate
+    assert dedup.check("e", "f", values[2]).is_duplicate
+
+    for value in values[1:]:
+        dedup.unregister("e", "f", dedup.check("e", "f", value).embedding, value)
+    assert dedup.check("e", "f", values[1]).similarity == 0.0

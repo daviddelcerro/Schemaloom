@@ -23,6 +23,7 @@ import yaml
 from schemaloom.curation.consistency import ConsistencyChecker, ConsistencyResult
 from schemaloom.curation.dedup import SemanticDeduplicator
 from schemaloom.curation.diversity import DiversityAnalyzer
+from schemaloom.curation.plausibility import PlausibilityChecker, PlausibilityFinding
 from schemaloom.generators import llm as llm_module
 from schemaloom.generators.llm import LLMGenerationConfig
 from schemaloom.generators.structural import StructuralGenerator
@@ -973,3 +974,170 @@ def test_one_connection_pool_serves_the_run_and_is_closed(
 
     assert summary.rows_per_entity["post"] == 8
     assert [client.is_closed for client in clients] == [True]
+
+
+# ---------------------------------------------------------------------------
+# Rows completed together, each field curated as it is written
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedProvider:
+    """Answers with ``script(prompt)`` after a pause, tracking how many calls overlap."""
+
+    def __init__(self, script: Any, delay: float = 0.01) -> None:
+        self._script, self._delay = script, delay
+        self.prompts: list[str] = []
+        self.in_flight = self.peak = 0
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.prompts.append(prompt)
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        try:
+            await asyncio.sleep(self._delay)
+            return self._script(prompt)
+        finally:
+            self.in_flight -= 1
+
+
+def _post_schema(count: int, **fields: tuple[str, list[str]]) -> dict[str, Any]:
+    """The fixture schema with ``post`` holding these ``name=(prompt, context)`` fields."""
+    raw = copy.deepcopy(_SCHEMA)
+    raw["entities"]["post"]["count"] = count
+    raw["entities"]["post"]["fields"] = {
+        "post_id": {"generation_type": "faker", "provider": "uuid4"},
+        **{
+            name: {"generation_type": "llm", "prompt": prompt, "context": context}
+            for name, (prompt, context) in fields.items()
+        },
+    }
+    return raw
+
+
+def _generate(tmp_path: Path, raw: dict[str, Any], provider: Any, **kwargs: Any) -> Any:
+    summary = generate_dataset(
+        _write(tmp_path, raw),
+        tmp_path / "out",
+        provider_config=kwargs.pop("provider_config", _quick_config()),
+        provider=provider,
+        embedding_model=_HashEmbeddingModel(),
+        **kwargs,
+    )
+    lines = (tmp_path / "out" / "post.jsonl").read_text(encoding="utf-8").splitlines()
+    return summary, [json.loads(line) for line in lines]
+
+
+_TITLE_AND_BODY = {
+    "title": ("{post_id} title", ["post_id"]),
+    "body": ("{post_id} body for <{title}>", ["post_id", "title"]),
+}
+
+
+def test_a_field_is_written_from_the_final_version_of_the_one_it_quotes(tmp_path: Path) -> None:
+    def script(prompt: str) -> str:
+        if " body for " in prompt:
+            return prompt
+        rejected = "Rejected attempt" in prompt
+        return f"{prompt.split()[0]} final" if rejected else "Dear [Name]"
+
+    summary, rows = _generate(
+        tmp_path, _post_schema(6, **_TITLE_AND_BODY), _ScriptedProvider(script)
+    )
+    assert summary.discard_count == 0
+    for row in rows:
+        assert row["title"] == f"{row['post_id']} final"
+        assert f"<{row['title']}>" in row["body"]
+
+
+def test_nothing_is_written_from_a_field_that_discards_its_row(tmp_path: Path) -> None:
+    provider = _ScriptedProvider(lambda prompt: "Dear [Name]")
+    summary, rows = _generate(tmp_path, _post_schema(3, **_TITLE_AND_BODY), provider)
+
+    assert rows == []
+    assert [d.field for d in summary.discards] == ["title"] * 3
+    assert not any(" body for " in prompt for prompt in provider.prompts)
+
+
+def test_two_rows_written_together_cannot_keep_the_same_text(tmp_path: Path) -> None:
+    def script(prompt: str) -> str:
+        return prompt.split()[0] if "Rejected attempt" in prompt else "The very same text"
+
+    summary, rows = _generate(
+        tmp_path, _post_schema(8, body=("{post_id} body", ["post_id"])), _ScriptedProvider(script)
+    )
+    assert summary.rows_per_entity["post"] == 8
+    assert len({row["body"] for row in rows}) == 8
+
+
+def test_regenerations_overlap_but_never_pass_the_concurrency_limit(tmp_path: Path) -> None:
+    overlap: list[int] = []
+
+    def script(prompt: str) -> str:
+        if "Rejected attempt" in prompt:
+            overlap.append(provider.in_flight)
+            return prompt.split()[0]
+        return "Dear [Name]"
+
+    provider = _ScriptedProvider(script)
+    _generate(
+        tmp_path,
+        _post_schema(12, body=("{post_id} body", ["post_id"])),
+        provider,
+        provider_config=_quick_config(max_concurrency=4),
+    )
+    assert max(overlap) > 1
+    assert provider.peak == 4
+
+
+def test_fields_that_do_not_depend_on_each_other_are_written_together(tmp_path: Path) -> None:
+    provider = _ScriptedProvider(lambda prompt: prompt)
+    fields = {name: (f"{{post_id}} {name}", ["post_id"]) for name in ("one", "two", "three")}
+    _generate(tmp_path, _post_schema(1, **fields), provider)
+    assert provider.peak == 3
+
+
+def test_rows_are_exported_in_order_whatever_finishes_first(tmp_path: Path) -> None:
+    class Uneven:
+        calls = 0
+
+        async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+            self.calls += 1
+            await asyncio.sleep(0.02 if self.calls % 2 else 0)
+            return prompt
+
+    raw = _post_schema(8, body=("{post_id} body", ["post_id"]))
+    _, rows = _generate(tmp_path, raw, Uneven())
+    reference = StructuralGenerator(load_schema(_write(tmp_path, raw))).generate_all()
+    assert [row["post_id"] for row in rows] == [row["post_id"] for row in reference["post"]]
+
+
+def test_audits_do_not_hold_the_next_batch_and_are_all_reported_in_order(tmp_path: Path) -> None:
+    log: list[str] = []
+
+    class SlowChecker(PlausibilityChecker):
+        async def check(
+            self, entity: str, rows: Any, *, start_index: int = 0
+        ) -> list[PlausibilityFinding]:
+            await asyncio.sleep(0.2 if start_index == 0 else 0)
+            log.append(f"audited {entity} {start_index}")
+            return [PlausibilityFinding(entity, (start_index,), (), "odd")]
+
+    def progress(event: ProgressEvent) -> None:
+        if event.event_type == "batch_progress":
+            log.append("batch")
+
+    summary, _ = _generate(
+        tmp_path,
+        _post_schema(6, body=("{post_id} body", ["post_id"])),
+        EchoProvider(),
+        batch_size=3,
+        plausibility_checker=SlowChecker(),
+        progress=progress,
+    )
+    assert log.index("audited user 0") > max(i for i, entry in enumerate(log) if entry == "batch")
+    assert [(f.entity, f.rows) for f in summary.plausibility] == [
+        ("user", (0,)),
+        ("user", (3,)),
+        ("post", (0,)),
+        ("post", (3,)),
+    ]

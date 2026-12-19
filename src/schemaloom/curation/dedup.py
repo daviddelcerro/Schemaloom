@@ -174,8 +174,17 @@ class _VectorStore:
         self._rows[self._count] = vector
         self._count += 1
 
+    def remove(self, vector: np.ndarray) -> None:
+        """Drop one stored copy of ``vector``, if there is one."""
+        matches = np.flatnonzero((self._rows[: self._count] == vector).all(axis=1))
+        if matches.size:
+            self._count -= 1
+            self._rows[matches[0]] = self._rows[self._count]
+
     def peak_similarity(self, vector: np.ndarray) -> float:
         """Return the highest dot product between ``vector`` and the stored ones."""
+        if self._count == 0:
+            return 0.0
         return float(np.max(self._rows[: self._count] @ vector))
 
 
@@ -263,8 +272,8 @@ class SemanticDeduplicator:
     def check(self, entity: str, field: str, value: str) -> DedupResult:
         """Check ``value`` against accepted values for ``(entity, field)`` only.
 
-        Does not record the value; the caller :meth:`register`s it only after the whole
-        row passes every gate, so a later-rejected value never poisons the store.
+        Does not record the value; the caller :meth:`register`s it once it passes every gate,
+        and :meth:`unregister`s it if its row ends up discarded.
 
         Args:
             entity: The entity the value belongs to.
@@ -333,3 +342,20 @@ class SemanticDeduplicator:
             if opening:
                 counts = self._openings.setdefault((entity, field), {})
                 counts[opening] = counts.get(opening, 0) + 1
+
+    def unregister(self, entity: str, field: str, embedding: np.ndarray, value: str = "") -> None:
+        """Forget a value whose row was discarded, so it blocks no later one.
+
+        Args:
+            entity: The entity the value belongs to.
+            field: The ``llm`` field the value belongs to.
+            embedding: The embedding it was registered with.
+            value: The text it was registered with.
+        """
+        stored = self._store.get((entity, field))
+        if stored is not None:
+            stored.remove(embedding)
+        counts = self._openings.get((entity, field), {})
+        opening = _opening(value, self.opening_chars)
+        if len(value.split()) <= self.short_max_words and counts.get(opening):
+            counts[opening] -= 1
