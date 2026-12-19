@@ -240,3 +240,88 @@ def test_new_default_pattern_lists_are_non_empty() -> None:
 def test_non_positive_max_length_rejected() -> None:
     with pytest.raises(ValueError):
         FieldValidator(max_length=0)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Here is my feedback on the hotel.",
+        "Here is New York as I remember it.",
+        "Here is the plan:\n\n- Ship on Friday\n- Rest on Monday",
+        "Below is average for the price.",
+        "Below is the valley, covered in fog.",
+        "The following is based on two visits.",
+        "I can help with this from day one.",
+        "I'd be happy to help with the migration next week.",
+        "Absolutely happy to help them again.",
+        "Claro que volver\u00e9, aqu\u00ed se come bien.",
+        "Let me know if you'd like me to send the report.",
+        "Let me know if you'd like me to adjust the schedule.",
+        "Feel free to edit the shared doc before Friday.",
+        "Restart the router. I hope this helps.",
+        "Note: this offer ends Friday.",
+        "I'm sorry, but I can't offer a refund after 30 days.",
+        "I can't help thinking about that meal.",
+        "See [the guide](https://example.com/guide).",
+        "- [x] Book the room\n- [ ] Send the agenda",
+        "GET /users/{id} returns 500.",
+        '"Great," she said, and "goodbye" a minute later.',
+    ],
+)
+def test_ordinary_text_passes(value: str) -> None:
+    result = _validator().validate(value)
+    assert result.ok, result.reason
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("Here is the email you asked for.", "meta-commentary"),
+        ("Here is a professional email:\n\nHi Ana,", "meta-commentary"),
+        ("Claro, aqu\u00ed tienes el correo:\n\nHola Ana,", "meta-commentary"),
+        ("\u00a1Por supuesto! Aqu\u00ed est\u00e1 la rese\u00f1a.", "meta-commentary"),
+        ("Aqu\u00ed tienes el texto solicitado.", "meta-commentary"),
+        ("I'm sorry, but I can't help with that.", "refusal"),
+        ("I cannot generate this content.", "refusal"),
+        ("Lo siento, pero no puedo ayudarte con eso.", "refusal"),
+        ("Hi {recipient.full_name}, see you soon.", "placeholder"),
+        ("Hi {{ name }}, see you soon.", "placeholder"),
+        ("Hi [Name](555-0100), call me.", "placeholder"),
+        ("- [Name] owns this task.", "placeholder"),
+        ("```\nHi Ana,\n```", "markdown"),
+        ('"Great kettle, works well."', "quotation marks"),
+        ("\u201cGreat kettle, works well.\u201d", "quotation marks"),
+        ("Hi Ana.\n\n(Word count: 142)", "trailing meta-commentary"),
+        ("Let me know if you'd like me to adjust the tone.", "trailing meta-commentary"),
+        ("Bye.\n\nFeel free to modify this email.", "trailing meta-commentary"),
+        ("Bye.\n\nI hope this email helps!", "trailing meta-commentary"),
+        ("Bye.\n\nNote: I've kept the tone friendly.", "trailing meta-commentary"),
+    ],
+)
+def test_leaks_about_the_text_itself_fail(value: str, reason: str) -> None:
+    result = _validator().validate(value)
+    assert not result.ok
+    assert reason in result.reason
+
+
+def test_field_name_echo_allows_words_only_after_a_generic_noun() -> None:
+    leaked = _validator().validate("Subject line needs: Team sync", field_name="subject")
+    assert not leaked.ok
+    ordinary = _validator().validate("Subject matter experts: join us", field_name="subject")
+    assert ordinary.ok
+
+
+def test_single_line_fields_have_a_shorter_limit() -> None:
+    value = "word " * 100
+    assert _validator().validate(value).ok
+    result = _validator().validate(value, single_line=True)
+    assert not result.ok
+    assert "max length 300" in result.reason
+    assert _validator(max_single_line_length=600).validate(value, single_line=True).ok
+    # A lower general limit still wins.
+    assert not _validator(max_length=10).validate("eleven chars", single_line=True).ok
+
+
+def test_non_positive_single_line_length_rejected() -> None:
+    with pytest.raises(ValueError):
+        FieldValidator(max_single_line_length=0)

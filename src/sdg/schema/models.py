@@ -364,7 +364,7 @@ class LLMField(_Base):
         when: Optional condition deciding which rows get this field at all; ``None``
             generates it for every row.
         single_line: When true, curation rejects generated text that contains a
-            literal newline. Defaults false; set it for fields that are single-line by
+            literal newline or is longer than a title would be. Defaults false; set it for fields that are single-line by
             nature (e.g. an email ``subject``), which a chat-tuned model may otherwise
             pad with embedded line breaks.
     """
@@ -378,7 +378,8 @@ class LLMField(_Base):
     single_line: bool = Field(
         default=False,
         description=(
-            "When true, curation rejects generated text that contains a literal newline. "
+            "When true, curation rejects generated text that contains a literal newline or "
+            "exceeds 300 characters. "
             "Defaults false; set it for fields that are single-line by nature (e.g. an "
             "email ``subject``), which a chat-tuned model may otherwise pad with embedded "
             "line breaks."

@@ -356,11 +356,13 @@ review_text:
   no `a.b.c`). The dict form additionally accepts `consistency_anchor`.
 - `consistency_anchor: true` makes curation require that value to appear in the generated
   text, discarding and regenerating the row when it does not. Anchoring is opt-in.
-- `single_line: true` rejects text containing a newline — use it for subjects, titles and
-  names, which a chat-tuned model will otherwise pad with line breaks.
+- `single_line: true` rejects text with a newline or over 300 characters — use it for
+  subjects, titles and names, which a chat-tuned model will otherwise pad with line breaks.
+  Other `llm` fields may hold up to 2000 characters, so ask for a length in the prompt.
 - Curation also rejects text that opens with the field's own name as a label (`Subject: …` in
-  a field called `subject`), chat preambles and unfilled slots such as `[Project Name]`.
-  Ticket ids, dates, citations and log levels in brackets are accepted.
+  a field called `subject`), chat preambles, refusals, text wrapped in quotes or a code fence,
+  and unfilled slots such as `[Project Name]` or `{name}`. Ticket ids, dates, citations, log
+  levels, links and checkboxes in brackets are accepted.
 - `when` restricts the field to rows where a **structural** field of the same row matches
   one of `in`. Rows that fail it leave the field unset and cost no LLM call. This is what
   keeps an `open` issue from carrying a resolution note.
