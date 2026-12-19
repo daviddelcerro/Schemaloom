@@ -20,6 +20,7 @@ from sdg.curation.dedup import SemanticDeduplicator
 from sdg.curation.diversity import DiversityAnalyzer
 from sdg.interfaces.cli import app
 from sdg.pipeline import generate_dataset as real_generate_dataset
+from sdg.schema_init import draft_schema as real_draft_schema
 
 runner = CliRunner()
 
@@ -382,3 +383,101 @@ def test_generate_without_an_endpoint_explains_what_to_set(
 
     assert result.exit_code == 1
     assert "--api-base" in result.output and "OPENAI_BASE_URL" in result.output
+
+
+def test_generate_forwards_the_batch_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(cli_module, "generate_dataset", capture)
+    runner.invoke(app, ["generate", "schema.yaml", "--batch-size", "7"])
+    assert seen["batch_size"] == 7
+
+    assert runner.invoke(app, ["generate", "schema.yaml", "--batch-size", "0"]).exit_code == 2
+
+
+# ---------------------------------------------------------------------------
+# init
+# ---------------------------------------------------------------------------
+
+_DRAFT = """\
+name: libros
+entities:
+  libro:
+    count: 2
+    fields:
+      título: {generation_type: faker, provider: sentence}"""
+
+
+def _patch_draft(monkeypatch: pytest.MonkeyPatch, *completions: str) -> list[dict[str, Any]]:
+    """Run the real drafting loop against canned completions; return the calls it makes."""
+    calls: list[dict[str, Any]] = []
+
+    class _Stub:
+        async def generate(self, prompt: str, **kwargs: Any) -> str:
+            calls.append(kwargs)
+            return completions[min(len(calls), len(completions)) - 1]
+
+    def fake(description: str, config: Any) -> Any:
+        return real_draft_schema(description, config, provider=_Stub())
+
+    monkeypatch.setattr(cli_module, "draft_schema", fake)
+    return calls
+
+
+def test_init_writes_a_schema_that_validates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _patch_draft(monkeypatch, _DRAFT)
+    path = tmp_path / "new" / "books.yaml"
+
+    result = runner.invoke(
+        app,
+        ["init", "a catalogue of books", "-o", str(path), "--api-base", "http://localhost:8080/v1"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert path.read_text(encoding="utf-8") == _DRAFT + "\n"
+    assert calls[0]["api_base"] == "http://localhost:8080/v1"
+    assert runner.invoke(app, ["validate", str(path)]).exit_code == 0
+
+
+def test_init_keeps_the_last_invalid_draft_and_lists_its_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invalid = _DRAFT.replace("faker", "bogus")
+    calls = _patch_draft(monkeypatch, invalid)
+    path = tmp_path / "books.yaml"
+
+    result = runner.invoke(app, ["init", "books", "-o", str(path), "--max-attempts", "2"])
+
+    assert result.exit_code == 1
+    assert len(calls) == 2
+    assert "2 attempt(s)" in result.output and "libro" in result.output
+    assert path.read_text(encoding="utf-8") == invalid + "\n"
+
+
+def test_init_does_not_overwrite_a_file_unless_forced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _patch_draft(monkeypatch, _DRAFT)
+    path = tmp_path / "books.yaml"
+    path.write_text("mine", encoding="utf-8")
+
+    refused = runner.invoke(app, ["init", "books", "-o", str(path)])
+    assert refused.exit_code == 1
+    assert "--force" in refused.output
+    assert path.read_text(encoding="utf-8") == "mine"
+    assert calls == []  # refused before spending an LLM call
+
+    assert runner.invoke(app, ["init", "books", "-o", str(path), "--force"]).exit_code == 0
+    assert path.read_text(encoding="utf-8") == _DRAFT + "\n"
+
+
+def test_init_reports_a_blank_description_cleanly(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["init", "  ", "-o", str(tmp_path / "x.yaml")])
+    assert result.exit_code == 1
+    assert "description is required" in result.output

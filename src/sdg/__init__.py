@@ -32,6 +32,7 @@ from .schema import (
     load_schema,
     load_schema_from_dict,
 )
+from .schema_init import SchemaDraftResult, SchemaInitConfig, draft_schema
 
 try:
     __version__ = version("synthetic-data-generator")
@@ -46,8 +47,11 @@ __all__ = [
     "RunManager",
     "RunStatus",
     "Schema",
+    "SchemaDraftResult",
+    "SchemaInitConfig",
     "SchemaValidationError",
     "__version__",
+    "draft_schema",
     "generate_dataset",
     "list_templates",
     "load_schema",

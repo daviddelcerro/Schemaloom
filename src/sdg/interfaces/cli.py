@@ -3,10 +3,10 @@
 Flags are collected into the shared :class:`~sdg.config.RunConfig` — the same object the
 REST layer and the library build — so the three interfaces express exactly the same run.
 
-Two commands: ``sdg generate <schema_path>`` runs the full pipeline and writes the
-dataset; ``sdg validate <schema_path>`` only loads and validates a schema, reporting its
-generation order. ``generate`` reuses the pipeline's INFO logging (``--quiet``/``--verbose``
-shift the level). CLI-boundary failures print one clean line and exit non-zero; ``--debug``
+Three commands: ``sdg init <description>`` drafts a schema with an LLM; ``sdg validate
+<schema_path>`` only loads and validates a schema, reporting its generation order; ``sdg
+generate <schema_path>`` runs the full pipeline and writes the dataset. ``init`` and
+``generate`` reuse the library's INFO logging (``--quiet``/``--verbose`` shift the level). CLI-boundary failures print one clean line and exit non-zero; ``--debug``
 re-raises the traceback.
 
 Secrets: never reads, prints, or accepts provider API keys; ``litellm`` reads credentials
@@ -15,6 +15,7 @@ from its standard environment variables downstream.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from enum import Enum
 from pathlib import Path
@@ -22,11 +23,12 @@ from typing import Optional
 
 import typer
 
-from ..config import RunConfig
+from ..config import DEFAULT_BATCH_SIZE, RunConfig
 from ..generators.endpoint import API_BASE_ENV_VARS, DEFAULT_MODEL, DEFAULT_PROVIDER
 from ..pipeline import GenerationSummary, generate_dataset
 from ..schema.loader import SchemaValidationError, load_schema
 from ..schema.models import Schema
+from ..schema_init import SchemaInitConfig, draft_schema, format_draft_error
 
 app = typer.Typer(
     name="sdg",
@@ -130,6 +132,77 @@ def _fail(message: str) -> None:
 
 
 @app.command()
+def init(
+    description: str = typer.Argument(..., help="What the dataset should contain, in plain words."),
+    output: Path = typer.Option(
+        Path("schema.yaml"), "--output", "-o", help="File to write the drafted schema to."
+    ),
+    force: bool = typer.Option(False, "--force", help="Overwrite the output file if it exists."),
+    provider: Provider = typer.Option(
+        Provider(DEFAULT_PROVIDER), "--provider", help="LLM provider that drafts the schema."
+    ),
+    model: str = typer.Option(
+        DEFAULT_MODEL, "--model", help="Model name within the chosen provider."
+    ),
+    api_base: Optional[str] = typer.Option(
+        None,
+        "--api-base",
+        help=(
+            "Base URL of the provider's endpoint, e.g. a local OpenAI-compatible server. "
+            f"Falls back to {API_BASE_ENV_VARS[0]} for --provider openai. Never put a key in it."
+        ),
+    ),
+    max_attempts: int = typer.Option(
+        3,
+        "--max-attempts",
+        min=1,
+        max=10,
+        help="Drafts to try; each one is asked to fix the previous one's errors.",
+    ),
+    quiet: bool = typer.Option(
+        False, "--quiet", help="Suppress progress output (warnings and errors only)."
+    ),
+    debug: bool = typer.Option(False, "--debug", help="Re-raise errors with a full traceback."),
+) -> None:
+    """Draft a schema from a description and write it to a file.
+
+    If no draft validates, the last one is still written, with its errors listed, so that it
+    can be fixed by hand; the command then exits non-zero.
+    """
+    # Checked first: a draft can take minutes, and must not be lost to a name clash.
+    if output.exists() and not force:
+        _fail(f"{output} already exists; choose another --output or pass --force")
+    try:
+        config = SchemaInitConfig(
+            provider=provider.value, model=model, api_base=api_base, max_attempts=max_attempts
+        )
+        _configure_logging(quiet=quiet, verbose=False)
+        result = asyncio.run(draft_schema(description, config))
+        if result.schema:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(result.schema + "\n", encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: no raw traceback by default
+        if debug:
+            raise
+        _fail(str(exc))
+        return
+
+    if not result.valid:
+        typer.secho(
+            f"Error: no valid schema after {result.attempts_used} attempt(s):",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        for error in result.errors:
+            typer.secho(f"  {format_draft_error(error)}", fg=typer.colors.RED, err=True)
+        if result.schema:
+            typer.secho(f"The last draft is in {output}.", err=True)
+        raise typer.Exit(code=1)
+    typer.secho(f"Schema written to {output}.", fg=typer.colors.GREEN)
+    typer.echo(f"Check it with: sdg validate {output}")
+
+
+@app.command()
 def generate(
     schema_path: Path = typer.Argument(..., help="Path to the schema file (YAML or JSON)."),
     output_dir: Path = typer.Option(
@@ -184,6 +257,12 @@ def generate(
         "--rows",
         help="Per-entity row-count override, e.g. --rows person=20 (repeatable).",
     ),
+    batch_size: int = typer.Option(
+        DEFAULT_BATCH_SIZE,
+        "--batch-size",
+        min=1,
+        help="Rows generated, curated and written at a time.",
+    ),
     check_plausibility: bool = typer.Option(
         False,
         "--check-plausibility",
@@ -217,6 +296,7 @@ def generate(
             reasoning=reasoning,
             output_format=output_format.value,
             output_target=target,
+            batch_size=batch_size,
             check_plausibility=check_plausibility,
         )
         _configure_logging(quiet=quiet, verbose=verbose)

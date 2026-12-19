@@ -52,9 +52,20 @@ embedding model.
 
 ## Quickstart
 
-The CLI has two commands: `validate` (load and check a schema) and `generate` (run
-the pipeline and write the dataset). Both take a schema path. Drafting a schema from a
-description is currently available through the web UI and the REST API only.
+The CLI has three commands: `init` (draft a schema from a description), `validate` (load and
+check a schema) and `generate` (run the pipeline and write the dataset).
+
+### Draft a schema
+
+```bash
+sdg init "Support tickets from a telecom company, with customers and agents" \
+  --output tickets.yaml --api-base http://localhost:8080/v1
+```
+
+The model gets its own validation errors back until the schema loads, up to `--max-attempts`
+(3 by default). If none does, the last draft is written anyway, its errors are listed and the
+command exits non-zero. An existing file is only replaced with `--force`. `--provider` and
+`--model` work as in `generate`.
 
 ### Validate a schema
 
@@ -93,7 +104,8 @@ This writes `out/person.jsonl` and prints a run summary. Useful flags:
 `--seed` (override the schema seed), `--rows entity=N` (per-entity count override,
 repeatable), `--format` (`jsonl`, `csv`, `json`, `parquet`, `hf`, `sql`), `--target`
 (destination for the publishing formats — a Hub repo for `hf`, a SQLAlchemy URL for
-`sql`), `--api-base` and `--reasoning` (see below), and `--quiet` / `--verbose` for progress
+`sql`), `--batch-size` (rows generated, curated and written at a time, 50 by default),
+`--api-base` and `--reasoning` (see below), and `--quiet` / `--verbose` for progress
 output. The command exits non-zero only
 if an entity delivered zero usable rows.
 
@@ -160,10 +172,21 @@ print(summary.format_summary())
 print(summary.rows_delivered, summary.discard_count)
 ```
 
+A schema can be drafted from a description too. `draft_schema` is a coroutine:
+
+```python
+import asyncio
+
+config = sdg.SchemaInitConfig(api_base="http://localhost:8080/v1", max_attempts=3)
+draft = asyncio.run(sdg.draft_schema("A library's books and loans", config))
+
+print(draft.schema)  # YAML text, also when draft.valid is False; see draft.errors
+```
+
 The public surface is what `sdg` exports: `generate_dataset`, `GenerationSummary`,
 `DiscardRecord`, `RunConfig`, `RunManager`, `RunStatus`, `LLMGenerationConfig`,
 `load_schema`, `load_schema_from_dict`, `Schema`, `SchemaValidationError`,
-`list_templates`.
+`list_templates`, `draft_schema`, `SchemaInitConfig`, `SchemaDraftResult`.
 
 ## REST API
 

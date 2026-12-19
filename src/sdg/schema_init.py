@@ -44,7 +44,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ._events import ProgressEmitter, ProgressEvent, noop_emitter
-from .generators.endpoint import validate_api_base
+from .generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER, validate_api_base
 from .generators.llm import LiteLLMProvider, LLMProvider
 from .schema.dsl import dsl_catalog
 from .schema.loader import SchemaValidationError, load_schema_from_dict
@@ -78,8 +78,7 @@ class SchemaInitConfig(BaseModel):
     model with its own errors*, which is the whole point of the loop.
 
     Attributes:
-        provider: The ``litellm`` provider name (e.g. ``"ollama"``, ``"openai"``). Never
-            hardcoded; always config.
+        provider: The ``litellm`` provider name (e.g. ``"ollama"``, ``"openai"``).
         model: The model name within that provider.
         api_base: Base URL of the provider's endpoint; ``None`` uses the environment or the
             provider's own.
@@ -93,8 +92,8 @@ class SchemaInitConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    provider: str = Field(min_length=1)
-    model: str = Field(min_length=1)
+    provider: str = Field(default=DEFAULT_PROVIDER, min_length=1)
+    model: str = Field(default=DEFAULT_MODEL, min_length=1)
     api_base: Optional[str] = None
     temperature: float = 0.2
     max_attempts: int = Field(default=3, ge=1)
@@ -476,7 +475,7 @@ def _render_correction(previous_draft: str, previous_errors: list[dict[str, Any]
         "",
         "PROBLEMS YOU MUST FIX (this list is exhaustive and authoritative):",
     ]
-    lines.extend(_render_error(error) for error in previous_errors)
+    lines.extend(format_draft_error(error) for error in previous_errors)
     lines.extend(
         [
             "",
@@ -489,7 +488,7 @@ def _render_correction(previous_draft: str, previous_errors: list[dict[str, Any]
     return "\n".join(lines)
 
 
-def _render_error(error: dict[str, Any]) -> str:
+def format_draft_error(error: dict[str, Any]) -> str:
     """Render one structured error record as an actionable, located line."""
     location = ", ".join(
         f"{key} {error[key]!r}" for key in ("entity", "field", "key") if error.get(key)

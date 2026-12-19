@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import sdg
 
 
@@ -21,3 +24,13 @@ def test_a_run_can_be_configured_and_launched_from_the_package_root() -> None:
 
     assert callable(sdg.generate_dataset)
     assert kwargs["provider_config"].model == "llama3"
+
+
+def test_a_schema_can_be_drafted_from_the_package_root() -> None:
+    class _Stub:
+        async def generate(self, prompt: str, **kwargs: Any) -> str:
+            return "name: x\nentities: {a: {count: 1, fields: {b: {generation_type: faker, provider: word}}}}"
+
+    result = asyncio.run(sdg.draft_schema("anything", sdg.SchemaInitConfig(), provider=_Stub()))
+
+    assert result.valid
