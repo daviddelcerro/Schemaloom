@@ -25,6 +25,7 @@ import typer
 
 from ..config import DEFAULT_BATCH_SIZE, RunConfig
 from ..generators.endpoint import API_BASE_ENV_VARS, DEFAULT_MODEL, DEFAULT_PROVIDER
+from ..generators.structural import missing_derivations
 from ..pipeline import GenerationSummary, generate_dataset
 from ..schema.loader import SchemaValidationError, load_schema
 from ..schema.models import Schema
@@ -343,7 +344,7 @@ def validate(
 ) -> None:
     """Validate a schema and report its entity and field generation order.
 
-    No generation is run and no provider is contacted. Exits non-zero if the schema
+    Warns, without failing, about derived fields that only a Python caller could compute. No generation is run and no provider is contacted. Exits non-zero if the schema
     cannot be loaded or fails validation, printing the aggregated, human-readable
     validation errors.
     """
@@ -394,6 +395,13 @@ def _report_valid_schema(schema: Schema) -> None:
     for entity_name in entity_order:
         order = " -> ".join(schema.field_order(entity_name))
         typer.echo(f"  {entity_name}: {order}")
+
+    for missing in missing_derivations(schema):
+        typer.secho(
+            f"Warning: {missing['entity']}.{missing['field']}: {missing['message']}",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover - module entry point

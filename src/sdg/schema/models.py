@@ -24,10 +24,13 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    PrivateAttr,
     Tag,
     field_validator,
     model_validator,
 )
+
+from .formula import Formula, FormulaTypeError, coerce
 
 _APPROX_WEIGHT_SUM_TOLERANCE = 1e-6
 
@@ -290,33 +293,80 @@ class DatetimeRule(_RuleBase):
 
 
 class DerivedRule(_RuleBase):
-    """A field whose value is derived from other fields of the same entity.
+    """A field whose value is computed from other fields of the same entity.
 
-    The derivation logic is intentionally not modelled here: the schema layer only
-    declares the dependency so that generation order can be resolved. The generator
-    is responsible for computing the value.
+    Either ``formula`` says how, or ``from`` names the inputs of a Python function registered
+    under the field's name, which the schema layer cannot see.
 
     Attributes:
         rule: Always ``"derived"``.
+        formula: Expression over same-entity fields (see :mod:`sdg.schema.formula`).
         from_fields: Names of same-entity fields this field depends on (alias ``from``).
-        dtype: Type of the computed value. The schema cannot see what the derivation
-            returns, so without it the typed exporters store the column as text.
+            Filled in from ``formula`` when there is one.
+        dtype: Type of the computed value. With a formula it defaults to ``string`` and is
+            enforced; without one, typed exporters store an undeclared column as text.
     """
 
     rule: Literal["derived"] = Field(description='Always ``"derived"``.')
+    formula: Optional[str] = Field(
+        default=None,
+        description=(
+            "How to compute the value from fields of the same row, e.g. "
+            "``round(price * quantity, 2)``."
+        ),
+    )
     from_fields: list[str] = Field(
         alias="from",
-        min_length=1,
-        description="Names of same-entity fields this field depends on (alias ``from``).",
+        default_factory=list,
+        description=(
+            "Only without ``formula``: names of the same-entity fields read by a derivation "
+            "registered from Python (``email`` is built in)."
+        ),
     )
     dtype: Optional[Literal["string", "int", "float", "bool", "datetime"]] = Field(
         default=None,
         description=(
             "Type of the computed value: ``string``, ``int``, ``float``, ``bool`` or "
-            "``datetime``. Declare it for anything but text: without it, typed exports "
-            "treat the column as a string."
+            "``datetime``. Declare it for anything but text, which is the default."
         ),
     )
+    _parsed: Optional[Formula] = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _check_source(self) -> "DerivedRule":
+        # The visual editor writes an untouched text box as an empty string.
+        if self.formula is not None and not self.formula.strip():
+            self.formula = None
+        if self.formula is None:
+            if not self.from_fields:
+                raise ValueError("a derived field needs a 'formula' (or 'from', see the docs)")
+            return self
+        self._parsed = Formula(self.formula)
+        if self.from_fields and set(self.from_fields) != set(self._parsed.fields):
+            raise ValueError(
+                f"'from' lists {self.from_fields} but the formula reads "
+                f"{self._parsed.fields}; remove 'from'"
+            )
+        self.from_fields = list(self._parsed.fields)
+        self.dtype = self.dtype or "string"
+        return self
+
+    def compute(self, row: Mapping[str, Any]) -> Any:
+        """Compute the field's ``formula`` for one row and check it against ``dtype``.
+
+        Raises:
+            FormulaError: If it cannot be computed.
+            FormulaTypeError: If it mixes types, or the result is not of ``dtype``.
+        """
+        assert self._parsed is not None and self.dtype is not None
+        value = self._parsed.evaluate(row)
+        try:
+            return coerce(value, self.dtype)
+        except TypeError:
+            raise FormulaTypeError(
+                f"formula {self.formula!r} gives {type(value).__name__} ({value!r}), but the "
+                f"field's dtype is {self.dtype!r} (string unless declared)"
+            ) from None
 
 
 class FieldCondition(_Base):
@@ -589,16 +639,24 @@ class Schema(_Base):
 
             for fname, field in entity.fields.items():
                 if isinstance(field, DerivedRule):
+                    key = "from" if field.formula is None else "formula"
                     for dep in field.from_fields:
                         if dep == fname:
                             errors.append(
-                                f"Entity {ename!r}, field {fname!r}: 'from' cannot "
+                                f"Entity {ename!r}, field {fname!r}: {key!r} cannot "
                                 "reference the field itself"
                             )
                         elif dep not in field_names:
                             errors.append(
-                                f"Entity {ename!r}, field {fname!r}: 'from' references "
+                                f"Entity {ename!r}, field {fname!r}: {key!r} references "
                                 f"field {dep!r} which does not exist in this entity"
+                            )
+                        elif field.formula and isinstance(entity.fields[dep], LLMField):
+                            # Text is written after every formula has been computed.
+                            errors.append(
+                                f"Entity {ename!r}, field {fname!r}: 'formula' references "
+                                f"field {dep!r}, which is generated by an llm; it can only "
+                                "read faker and rule fields"
                             )
                 elif isinstance(field, LLMField):
                     for ref in field.context:
@@ -621,6 +679,11 @@ class Schema(_Base):
                     f"Entity {ename!r}: field dependency cycle detected: " + " -> ".join(exc.cycle)
                 )
 
+        if not errors:
+            # Imported here because column types are defined in terms of these models.
+            from .types import formula_type_errors
+
+            errors = formula_type_errors(self)
         if errors:
             raise ValueError("\n".join(errors))
         return self

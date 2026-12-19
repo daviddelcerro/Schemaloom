@@ -44,7 +44,7 @@ function defaultRuleParams(rule) {
         end: "2024-12-31T23:59:59",
       };
     case "derived":
-      return { rule: "derived", from: ["field_name"] };
+      return { rule: "derived", formula: "field_name" };
     case "normal":
     default:
       return { rule: "normal", mean: 0, std: 1 };
@@ -346,6 +346,7 @@ export function fieldPreview(field) {
       case "datetime_distribution":
         return `a timestamp between ${fmt(p.start)} and ${fmt(p.end)}`;
       case "derived":
+        if (p.formula) return `computed as ${p.formula}`;
         return `derived from ${Array.isArray(p.from) ? p.from.join(", ") : fmt(p.from)}`;
       default:
         return "a rule-generated value";

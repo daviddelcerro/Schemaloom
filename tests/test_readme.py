@@ -106,10 +106,10 @@ def test_readme_fragments_need_only_the_documented_registration() -> None:
             failing.append(block)
 
     assert len(failing) == 1
-    assert "total:" in failing[0]
+    assert "reference:" in failing[0]
 
 
-def test_readme_derivation_computes_the_documented_value(readme_derivations: None) -> None:
+def test_readme_formulas_compute_the_documented_values() -> None:
     block = next(block for block in _blocks("yaml") if "total:" in block)
     rows = StructuralGenerator(
         load_schema_from_dict(_as_schema(yaml.safe_load(block)))
@@ -117,3 +117,4 @@ def test_readme_derivation_computes_the_documented_value(readme_derivations: Non
 
     for row in rows["item"]:
         assert row["total"] == round(row["price"] * row["quantity"], 2)
+        assert (row["due"] - row["ordered"]).days == 30

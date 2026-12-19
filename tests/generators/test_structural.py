@@ -588,3 +588,39 @@ def test_derived_value_of_another_type_is_reported(monkeypatch, returned, dtype)
     with pytest.raises(structural.DerivationTypeError, match="'item', field 'value'") as excinfo:
         _derived_value(monkeypatch, returned, dtype)
     assert f"dtype {dtype!r}" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Formulas
+# ---------------------------------------------------------------------------
+
+
+def _formula_schema(formula, dtype, provider="word"):
+    rule = {"generation_type": "rule", "rule": "uniform", "low": 1, "high": 9}
+    derived = {"generation_type": "rule", "rule": "derived", "formula": formula, "dtype": dtype}
+    fields = {
+        "label": {"generation_type": "faker", "provider": provider},
+        "total": derived,
+        "price": rule,
+        "qty": {**rule, "dtype": "int"},
+    }
+    return {"name": "shop", "seed": 1, "entities": {"item": {"count": 20, "fields": fields}}}
+
+
+def test_a_formula_needs_no_registered_derivation():
+    rows = _gen(_formula_schema("round(price * qty, 2)", "float")).generate_all()["item"]
+    assert all(row["total"] == round(row["price"] * row["qty"], 2) for row in rows)
+    assert list(rows[0]) == ["label", "total", "price", "qty"]
+
+
+def test_a_formula_wins_over_a_derivation_of_the_same_name(monkeypatch):
+    monkeypatch.setattr(structural, "_DERIVATIONS", {"total": lambda row, fields, fake: -1.0})
+    rows = _gen(_formula_schema("price", "float")).generate_all()["item"]
+    assert all(row["total"] > 0 for row in rows)
+
+
+def test_a_formula_that_fails_on_a_row_names_the_field_and_its_inputs():
+    with pytest.raises(structural.FormulaEvaluationError) as excinfo:
+        _gen(_formula_schema("price / (qty - qty)", "float")).generate_all()
+    assert "'item', field 'total'" in str(excinfo.value)
+    assert "division by zero" in str(excinfo.value) and "'qty': " in str(excinfo.value)

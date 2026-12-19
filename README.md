@@ -313,48 +313,69 @@ email:    {generation_type: rule, rule: derived, from: [full_name]}
   to 1.0.
 - `datetime_distribution` needs `start` before `end`. `weekday_bias` is exactly seven
   non-negative values (Monday first); `hours_peak` are hours in 0–23.
-- `derived` computes the value with a Python function registered under **the field's own
-  name**. `from` only names the fields it reads, so they are generated first; it does not
-  describe a formula.
+- `derived` computes the value from other fields of the same row, with a `formula`.
 
 ##### Derived fields
-
-One derivation is built in: `email`, which slugs the name in `from` into a personal address
-(`Ana García` → `ana.garcia@gmail.com`). A `derived` field with any other name needs its own
-derivation, registered before the run starts. With this schema:
 
 ```yaml
 price:    {generation_type: rule, rule: uniform, low: 5.0, high: 250.0}
 quantity: {generation_type: rule, rule: uniform, low: 1, high: 6, dtype: int, round: floor}
-total:    {generation_type: rule, rule: derived, from: [price, quantity], dtype: float}
+total:    {generation_type: rule, rule: derived, dtype: float, formula: "round(price * quantity, 2)"}
+ordered:  {generation_type: rule, rule: datetime_distribution,
+           start: 2024-01-01T00:00:00, end: 2024-12-31T23:59:59}
+due:      {generation_type: rule, rule: derived, dtype: datetime, formula: ordered + days(30)}
 ```
 
-register `total` like this, then call `sdg.generate_dataset` in the same process:
+A formula may use:
+
+- field names of the same row, numbers, text in quotes, `True`, `False` and `None`;
+- `+ - * / // %`, comparisons, `in [...]`, `and`, `or`, `not`;
+- `a if condition else b`;
+- the functions `abs`, `days`, `float`, `int`, `lower`, `max`, `min`, `round`, `str` and `upper`.
+
+It is not Python: anything else is rejected when the schema loads, so a schema from someone else
+cannot run code. Things to know:
+
+- `dtype` is the type of the result (`string`, `int`, `float`, `bool` or `datetime`), and `string`
+  if you leave it out. A formula that mixes types or returns another one is rejected by
+  `sdg validate` when the types of its fields are known, and otherwise stops the run.
+- It reads `faker` and `rule` fields only. `llm` text is written later, and fields of a related
+  entity are not available.
+- A formula that fails on a row, such as a division by zero, stops the run and names the field.
+- In YAML, quote a formula that contains a comma inside `{...}`, or write it as a `>-` block.
+
+**With a Python function.** For what a formula cannot express, `from` names the fields read by a
+function registered under **the field's own name**. One is built in: `email`, which slugs a name
+into a personal address (`Ana García` → `ana.garcia@gmail.com`). With this schema:
+
+```yaml
+quantity:  {generation_type: rule, rule: uniform, low: 1, high: 6, dtype: int, round: floor}
+reference: {generation_type: rule, rule: derived, from: [quantity]}
+```
+
+register `reference` like this, then call `sdg.generate_dataset` in the same process:
 
 ```python
 from sdg.generators import register_derivation
 
 
-def derive_total(row, from_fields, faker):
-    price, quantity = (row[name] for name in from_fields)
-    return round(price * quantity, 2)
+def derive_reference(row, from_fields, faker):
+    return faker.bothify(f"??-####-{row[from_fields[0]]}")
 
 
-register_derivation("total", derive_total)
+register_derivation("reference", derive_reference)
 ```
 
 The function receives the partial row, the names listed in `from`, and a seeded Faker; use
 that Faker for anything random, so runs stay reproducible. Some limits to know about:
 
-- Registration is Python code, so the CLI and the web UI can only use `email`.
-- `sdg validate` checks the schema, not the registry. A missing derivation is reported when
-  `generate` starts, before any row is written.
-- A name is registered once for every entity: two entities with a `total` field share the
+- Registration is Python code, so the CLI and the web UI can only use `email`. For any other
+  name, `sdg validate` and the web UI show a warning, and `generate` stops before writing any row.
+- A name is registered once for every entity: two entities with a `reference` field share the
   function.
-- Declare `dtype` (`string`, `int`, `float`, `bool` or `datetime`) when the value is not text.
-  Without it, the typed formats (`parquet`, `hf`, `sql`) treat the column as text, and a number
-  stops a `parquet` or `hf` export. A function that returns another type than the declared one
-  is reported as an error.
+- Declare `dtype` when the value is not text. Without it, the typed formats (`parquet`, `hf`,
+  `sql`) treat the column as text, and a number stops a `parquet` or `hf` export. A function that
+  returns another type than the declared one is reported as an error.
 - `register_derivation` lives in `sdg.generators`, outside the stable `sdg` surface.
 
 #### `llm`

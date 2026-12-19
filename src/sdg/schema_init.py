@@ -46,6 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ._events import ProgressEmitter, ProgressEvent, noop_emitter
 from .generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER, validate_api_base
 from .generators.llm import LiteLLMProvider, LLMProvider
+from .generators.structural import missing_derivations
 from .schema.dsl import dsl_catalog
 from .schema.loader import SchemaValidationError, load_schema_from_dict
 from .schema.templates import list_templates
@@ -244,10 +245,11 @@ def validate_draft(draft: str) -> list[dict[str, Any]]:
     except yaml.YAMLError as exc:
         return [_parse_error(f"invalid YAML: {exc}")]
     try:
-        load_schema_from_dict(data)  # the one validation path; never reimplemented here
+        schema = load_schema_from_dict(data)  # the one validation path; never reimplemented here
     except SchemaValidationError as exc:
         return list(exc.errors)
-    return []
+    # Only a warning elsewhere, but whoever asked for a draft has no Python function to register.
+    return [{**_parse_error(""), **missing} for missing in missing_derivations(schema)]
 
 
 def _parse_error(message: str) -> dict[str, Any]:
@@ -364,10 +366,22 @@ between nearest/floor/ceil, and only when `dtype` is `int`), so a temperature or
 left as a float arrives as 5.408605924776754 and the generated text quotes it that way. \
 Choose the unit that makes whole numbers honest — grams instead of kilograms, cents \
 instead of euros, whole degrees — and set `dtype: int`.
-- Do not give one entity two date fields whose order matters — a start and an end, an \
+- When a value follows from others in the same row, compute it: never draw it at random, or \
+the row contradicts itself. Use `generation_type: rule`, `rule: derived`, a `formula` and the \
+`dtype` of the result (`int`, `float`, `bool`, `datetime`; `string` is the default): \
+`formula: round(unit_price * quantity, 2)` with `dtype: float`. A formula may use \
+`+ - * / // %`, comparisons, `in [..]`, `and`/`or`/`not`, `a if condition else b` and only \
+the functions abs, days, float, int, lower, max, min, round, str and upper. It reads `faker` \
+and `rule` fields of its OWN row, by bare name: never an `llm` field, never `relation.field`. \
+So put every input on that row; if one lives on a related entity, leave the total out. Join \
+text with `+` and turn numbers into text with `str()`. Never write `from`, except for a field \
+named `email` computed from a name. Write a formula containing quotes as a `>-` block.
+- Do not give one entity two INDEPENDENT date fields whose order matters — a start and an end, an \
 issue date and a due date, an order date and a delivery date. Every field is drawn \
 independently, so about half the rows come out inverted, and staggering the two ranges \
-does not fix it. Declare only the one date the row is really about.
+does not fix it. Declare the one date the row is really about, and if the other is needed, \
+compute it with `dtype: datetime`: `formula: order_date + days(delivery_days)`, where \
+`delivery_days` is a `uniform` field with `dtype: int`.
 - When a set is fixed, small and closed — departments, wards, tiers, categories, tracks — \
 keep it as a `rule: categorical` ON THE ROWS THAT USE IT, and do NOT promote it to its own \
 entity. There is no way to say "one row per value": each row of an entity draws \

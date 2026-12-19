@@ -30,6 +30,24 @@ export default function ValidationSummary({ report }) {
         </span>
       </div>
 
+      {report.warnings?.length > 0 && (
+        <ul
+          role="status"
+          aria-label="Schema warnings"
+          className="mb-4 flex flex-col gap-2 rounded-md border border-warning bg-warning-muted px-3 py-2 text-caption text-ink-secondary"
+        >
+          {report.warnings.map(({ entity, field, message }) => (
+            <li key={`${entity}.${field}`}>
+              <span className="font-semibold text-warning">Warning</span>{" "}
+              <span className="font-mono text-ink-primary">
+                {entity}.{field}
+              </span>
+              : {message}
+            </li>
+          ))}
+        </ul>
+      )}
+
       <Kicker>Entity generation order</Kicker>
       <ol className="mb-3 mt-1 flex flex-col gap-0.5 font-mono text-caption text-ink-code">
         {report.entity_order.map((name, index) => (

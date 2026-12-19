@@ -125,3 +125,19 @@ def test_validate_missing_schema_returns_422() -> None:
     with TestClient(api_module.app) as client:
         response = client.post("/validate", json={})
     assert response.status_code == 422
+
+
+def test_validate_warns_about_a_derivation_the_server_cannot_compute() -> None:
+    fields = {
+        "price": {"generation_type": "rule", "rule": "uniform", "low": 1, "high": 9},
+        "total": {"generation_type": "rule", "rule": "derived", "from": ["price"]},
+    }
+    schema = {"name": "shop", "entities": {"order": {"count": 2, "fields": fields}}}
+    with TestClient(api_module.app) as client:
+        warned = client.post("/validate", json={"schema": schema})
+        clean = client.post("/validate", json={"schema": _VALID_SCHEMA})
+
+    assert warned.status_code == 200
+    [warning] = warned.json()["warnings"]
+    assert (warning["entity"], warning["field"]) == ("order", "total")
+    assert clean.json()["warnings"] == []

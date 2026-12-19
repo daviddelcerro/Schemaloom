@@ -26,6 +26,7 @@ import numpy as np
 from faker import Faker
 from faker.exceptions import UnsupportedFeature
 
+from ..schema.formula import FormulaError, coerce
 from ..schema.models import (
     CategoricalRule,
     DatetimeRule,
@@ -71,6 +72,10 @@ class DerivationTypeError(GeneratorConfigError):
     """Raised when a derivation returns a value that does not match the declared ``dtype``."""
 
 
+class FormulaEvaluationError(GeneratorConfigError):
+    """Raised when a ``formula`` cannot be computed for a row (e.g. a division by zero)."""
+
+
 class UnsatisfiableConstraintError(GeneratorConfigError):
     """Raised when a relation constraint (e.g. ``!=``) can never be satisfied."""
 
@@ -102,25 +107,45 @@ def _cast_derived(value: Any, dtype: str, ename: str, fname: str) -> Any:
     Raises:
         DerivationTypeError: If ``value`` is of another type.
     """
-    if value is None:
-        return None
     if isinstance(value, np.generic):
         value = value.item()
-    is_bool = isinstance(value, bool)  # bool is an int subclass
-    if dtype == "float" and isinstance(value, (int, float)) and not is_bool:
-        return float(value)
-    if dtype == "int" and isinstance(value, int) and not is_bool:
-        return value
-    if (
-        (dtype == "bool" and is_bool)
-        or (dtype == "string" and isinstance(value, str))
-        or (dtype == "datetime" and isinstance(value, datetime))
-    ):
-        return value
-    raise DerivationTypeError(
-        f"Entity {ename!r}, field {fname!r}: the derivation returned {value!r} "
-        f"({type(value).__name__}), but the field declares dtype {dtype!r}"
-    )
+    try:
+        return coerce(value, dtype)
+    except TypeError:
+        raise DerivationTypeError(
+            f"Entity {ename!r}, field {fname!r}: the derivation returned {value!r} "
+            f"({type(value).__name__}), but the field declares dtype {dtype!r}"
+        ) from None
+
+
+def missing_derivations(schema: Schema) -> list[dict[str, str]]:
+    """Return the ``derived`` fields that nothing can compute in this process.
+
+    They are not schema errors: a Python caller may register the derivation later.
+
+    Args:
+        schema: A validated schema.
+
+    Returns:
+        One ``{"entity", "field", "message"}`` record per field with neither a ``formula`` nor
+        a registered derivation.
+    """
+    return [
+        {
+            "entity": ename,
+            "field": fname,
+            "message": (
+                f"no derivation is registered under the field name {fname!r} (registered: "
+                f"{', '.join(sorted(_DERIVATIONS))}), so it cannot be generated. Replace 'from' "
+                "with a 'formula' over fields of the same row, such as 'price * quantity', or "
+                "generate from Python after calling "
+                f"sdg.generators.register_derivation({fname!r}, fn)"
+            ),
+        }
+        for ename, entity in schema.entities.items()
+        for fname, field in entity.fields.items()
+        if isinstance(field, DerivedRule) and field.formula is None and fname not in _DERIVATIONS
+    ]
 
 
 def _slugify_name(value: str) -> str:
@@ -264,7 +289,8 @@ class StructuralGenerator:
 
         Raises:
             UnknownProviderError: If a ``faker`` field names an unknown provider.
-            UnknownDerivationError: If a ``derived`` field has no registered derivation.
+            UnknownDerivationError: If a ``derived`` field has neither a formula nor a
+                registered derivation.
             UnsatisfiableConstraintError: If a relation ``!=`` constraint can never hold.
         """
         self.schema = schema
@@ -305,18 +331,11 @@ class StructuralGenerator:
                     )
 
     def _validate_derivations(self) -> None:
-        """Fail fast if any ``derived`` field has no registered derivation."""
-        for ename, entity in self.schema.entities.items():
-            for fname, field in entity.fields.items():
-                if isinstance(field, DerivedRule) and fname not in _DERIVATIONS:
-                    raise UnknownDerivationError(
-                        f"Entity {ename!r}, field {fname!r}: no derivation is registered "
-                        f"under the field name {fname!r} (registered: "
-                        f"{', '.join(sorted(_DERIVATIONS))}). Either use another rule for "
-                        f"this field, or generate from Python after calling "
-                        f"sdg.generators.register_derivation({fname!r}, fn); the CLI and "
-                        f"the web UI cannot load custom derivations"
-                    )
+        """Fail fast if any ``derived`` field has neither a formula nor a derivation."""
+        for missing in missing_derivations(self.schema):
+            raise UnknownDerivationError(
+                f"Entity {missing['entity']!r}, field {missing['field']!r}: {missing['message']}"
+            )
 
     def _validate_constraints(self) -> None:
         """Fail fast on relation constraints that can never be satisfied."""
@@ -468,6 +487,19 @@ class StructuralGenerator:
 
         if isinstance(field, LLMField):
             return lambda row: None
+
+        if isinstance(field, DerivedRule) and field.formula is not None:
+
+            def produce_formula(row: dict[str, Any]) -> Any:
+                try:
+                    return field.compute(row)
+                except FormulaError as exc:
+                    inputs = {name: row[name] for name in field.from_fields}
+                    raise FormulaEvaluationError(
+                        f"Entity {ename!r}, field {fname!r}: {exc} (row values: {inputs})"
+                    ) from exc
+
+            return produce_formula
 
         if isinstance(field, DerivedRule):
             fake = Faker()

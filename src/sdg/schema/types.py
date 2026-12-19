@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
-from typing import Optional
+from itertools import islice, product
+from typing import Any, Optional
 
+from .formula import FormulaError, FormulaTypeError
 from .models import (
     CategoricalRule,
     DatetimeRule,
@@ -240,3 +243,63 @@ def derive_types(schema: Schema) -> dict[str, dict[str, ColumnType]]:
             columns[field_name] = _field_type(field, entity_name, field_name)
         result[entity_name] = columns
     return result
+
+
+# One stand-in value per type; which one does not matter, only its type does.
+_SAMPLES: dict[LogicalType, Any] = {
+    LogicalType.STRING: "x",
+    LogicalType.INT: 7,
+    LogicalType.FLOAT: 7.5,
+    LogicalType.BOOL: True,
+    LogicalType.DATETIME: datetime(2024, 1, 1),
+}
+
+_MAX_TRIALS = 200
+
+
+def _sample_values(field: object) -> Optional[list[Any]]:
+    """Return values of the types ``field`` can hold, or ``None`` if they are not known.
+
+    A categorical gives all its choices, so that both sides of a condition on it are tried.
+    """
+    if isinstance(field, CategoricalRule):
+        return list(field.choices)
+    if isinstance(field, FakerField):
+        logical = _FAKER_PROVIDER_TYPES.get(field.provider)
+        return None if logical is None else [_SAMPLES[logical]]
+    if isinstance(field, DerivedRule) and field.dtype is None:
+        return None
+    return [_SAMPLES[_field_type(field, "", "", warn=False).logical]]
+
+
+def formula_type_errors(schema: Schema) -> list[str]:
+    """Try every formula on stand-in values and report those that mix or return wrong types.
+
+    Catches ``name + price``, or a number without its ``dtype``, when the schema loads rather
+    than in the middle of a run. Only type errors count: a division by zero may come from the
+    stand-in values. Formulas over a field of unknown type are skipped.
+
+    Args:
+        schema: A schema whose references have already been checked.
+
+    Returns:
+        One message per failing formula.
+    """
+    errors: list[str] = []
+    for entity_name, entity in schema.entities.items():
+        for field_name, field in entity.fields.items():
+            if not isinstance(field, DerivedRule) or field.formula is None:
+                continue
+            samples = [_sample_values(entity.fields[name]) for name in field.from_fields]
+            known = [values for values in samples if values is not None]
+            if len(known) != len(samples):
+                continue
+            for values in islice(product(*known), _MAX_TRIALS):
+                try:
+                    field.compute(dict(zip(field.from_fields, values)))
+                except FormulaTypeError as exc:
+                    errors.append(f"Entity {entity_name!r}, field {field_name!r}: {exc}")
+                    break
+                except FormulaError:
+                    continue
+    return errors

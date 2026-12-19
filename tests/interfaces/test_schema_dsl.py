@@ -77,7 +77,8 @@ def test_derived_rule_uses_the_from_alias_and_carries_descriptions() -> None:
 
     from_field = _field(derived, "from")
     assert from_field["type"] == "list"
-    assert from_field["required"] is True
+    assert from_field["required"] is False  # a formula replaces it
+    assert _field(derived, "formula")["type"] == "string"
     # derived is the one rule whose members phase 1 described.
     assert from_field["description"]
 

@@ -15,11 +15,13 @@ from typing import Any
 import pytest
 
 from sdg._events import ProgressEvent
+from sdg.schema.formula import FUNCTIONS
 from sdg.schema_init import (
     EVENT_ATTEMPT_RESULT,
     EVENT_ATTEMPT_STARTED,
     SchemaDraftResult,
     SchemaInitConfig,
+    build_prompt,
     draft_schema,
 )
 
@@ -338,7 +340,8 @@ def test_prompt_rules_out_the_two_structures_that_silently_contradict_themselves
     _run(provider)
     prompt = provider.prompts[0]
 
-    assert "two date fields whose order matters" in prompt
+    assert "two INDEPENDENT date fields whose order matters" in prompt
+    assert "order_date + days(delivery_days)" in prompt
     assert "staggering the two ranges does not fix it" in prompt
     assert "do NOT promote it to its own" in prompt
     assert "with replacement" in prompt
@@ -420,3 +423,18 @@ def test_provider_exception_propagates_rather_than_being_swallowed() -> None:
 def test_blank_description_is_rejected() -> None:
     with pytest.raises(ValueError, match="description is required"):
         asyncio.run(draft_schema("   ", _config(), provider=_StubProvider(_VALID_SCHEMA)))
+
+
+def test_a_derivation_nobody_registered_is_an_error_in_a_draft() -> None:
+    derived = "      total: {generation_type: rule, rule: derived, from: [title]}\n"
+    stub = _StubProvider(_VALID_SCHEMA + derived, _VALID_SCHEMA)
+
+    result = asyncio.run(draft_schema("books", _config(), provider=stub))
+
+    assert result.valid and result.attempts_used == 2
+    assert "entity 'book', field 'total'" in stub.prompts[1]
+
+
+def test_prompt_names_every_formula_function() -> None:
+    sentence = build_prompt("orders").split("only the functions ")[1].split(".")[0]
+    assert set(sentence.replace(" and ", ", ").split(", ")) == set(FUNCTIONS)

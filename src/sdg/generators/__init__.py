@@ -20,6 +20,7 @@ from .llm import (
 )
 from .structural import (
     DerivationFn,
+    FormulaEvaluationError,
     GeneratedData,
     GeneratorConfigError,
     StructuralGenerator,
@@ -28,12 +29,14 @@ from .structural import (
     UnknownProviderError,
     UnsatisfiableConstraintError,
     derive_email,
+    missing_derivations,
     register_derivation,
 )
 
 __all__ = [
     "DerivationFn",
     "FieldGenerationError",
+    "FormulaEvaluationError",
     "GeneratedData",
     "GenerationFailure",
     "GeneratorConfigError",
@@ -52,5 +55,6 @@ __all__ = [
     "UnsatisfiableConstraintError",
     "build_prompt",
     "derive_email",
+    "missing_derivations",
     "register_derivation",
 ]

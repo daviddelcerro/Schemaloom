@@ -481,3 +481,28 @@ def test_init_reports_a_blank_description_cleanly(tmp_path: Path) -> None:
     result = runner.invoke(app, ["init", "  ", "-o", str(tmp_path / "x.yaml")])
     assert result.exit_code == 1
     assert "description is required" in result.output
+
+
+def test_validate_warns_about_a_derivation_nothing_can_compute(tmp_path: Path) -> None:
+    fields = {
+        "price": {"generation_type": "rule", "rule": "uniform", "low": 1, "high": 9},
+        "total": {"generation_type": "rule", "rule": "derived", "from": ["price"]},
+    }
+    path = tmp_path / "shop.yaml"
+
+    def validate() -> Any:
+        schema = {"name": "shop", "entities": {"order": {"count": 2, "fields": fields}}}
+        path.write_text(yaml.safe_dump(schema), encoding="utf-8")
+        return runner.invoke(app, ["validate", str(path)])
+
+    result = validate()
+    assert result.exit_code == 0  # still valid: Python callers can register it
+    assert "Warning: order.total" in result.output and "'formula'" in result.output
+
+    fields["total"] = {
+        "generation_type": "rule",
+        "rule": "derived",
+        "formula": "price * 2",
+        "dtype": "float",
+    }
+    assert "Warning" not in validate().output

@@ -23,6 +23,8 @@ const BASE_URL = import.meta.env?.VITE_API_URL ?? "http://localhost:8000";
  * @property {number} field_count
  * @property {string[]} entity_order
  * @property {Object.<string, EntityInfo>} entities
+ * @property {{entity: string, field: string, message: string}[]} warnings
+ *   Fields that are valid in the schema but that a run from this UI could not generate.
  *
  * @typedef {Object} SchemaError
  * @property {?string} entity
