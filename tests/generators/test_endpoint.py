@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
 from schemaloom.generators.endpoint import (
@@ -11,6 +14,7 @@ from schemaloom.generators.endpoint import (
     MissingEndpointError,
     is_loopback,
     is_self_hosted_openai,
+    load_env_file,
     require_endpoint,
     resolve_api_base,
     validate_api_base,
@@ -148,3 +152,46 @@ def test_require_endpoint_accepts_env_url(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_require_endpoint_accepts_other_model() -> None:
     require_endpoint("openai", "gpt-4o-mini", None)
+
+
+def test_ollama_base_url_comes_from_its_own_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://not-this-one/v1")
+    monkeypatch.setenv("OLLAMA_API_BASE", "http://gpu-box:11434")
+
+    assert resolve_api_base("ollama") == "http://gpu-box:11434"
+
+
+def test_env_file_sets_only_what_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "environ", {"ALREADY": "kept", "EMPTY": ""})
+    (tmp_path / ".env").write_text(
+        "\ufeff# comment\n"
+        "PLAIN=value\n"
+        "export EXPORTED = spaced \n"
+        'QUOTED="a # b"  # trailing\n'
+        "COMMENTED=abc # note\n"
+        "HASH=abc#def\n"
+        "BLANK=   # nothing\n"
+        "ALREADY=replaced\n"
+        "EMPTY=replaced\n"
+        "not a variable\n",
+        encoding="utf-8",
+    )
+
+    load_env_file(tmp_path / ".env")
+
+    assert os.environ == {
+        "PLAIN": "value",
+        "EXPORTED": "spaced",
+        "QUOTED": "a # b",
+        "COMMENTED": "abc",
+        "HASH": "abc#def",
+        "BLANK": "",
+        "ALREADY": "kept",
+        "EMPTY": "",
+    }
+
+
+def test_a_missing_env_file_is_fine(tmp_path: Path) -> None:
+    load_env_file(tmp_path / "absent")

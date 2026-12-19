@@ -31,7 +31,7 @@ provider that raises is a different thing entirely: that exception propagates, a
 caller (the init-run layer) records it as a *failure*.
 
 Secrets: no API key is read, logged, or persisted here. The provider is named in config;
-``litellm`` reads credentials from its standard environment variables downstream.
+its credentials are read from its standard environment variables.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ._events import ProgressEmitter, ProgressEvent, noop_emitter
 from .generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER, validate_api_base
-from .generators.llm import LiteLLMProvider, LLMProvider
+from .generators.llm import HTTPProvider, LLMProvider
 from .generators.structural import missing_derivations
 from .schema.dsl import dsl_catalog
 from .schema.loader import SchemaValidationError, load_schema_from_dict
@@ -79,7 +79,7 @@ class SchemaInitConfig(BaseModel):
     model with its own errors*, which is the whole point of the loop.
 
     Attributes:
-        provider: The ``litellm`` provider name (e.g. ``"ollama"``, ``"openai"``).
+        provider: The provider name (e.g. ``"ollama"``, ``"openai"``).
         model: The model name within that provider.
         api_base: Base URL of the provider's endpoint; ``None`` uses the environment or the
             provider's own.
@@ -140,7 +140,7 @@ async def draft_schema(
         description: The user's natural-language description of the dataset they want.
         config: Provider, model, temperature, attempt budget, and request timeout.
         provider: The :class:`~schemaloom.generators.llm.LLMProvider` to call. Defaults to the
-            litellm-backed provider; tests inject a stub here.
+            built-in HTTP provider; tests inject a stub here.
         progress: Optional emitter called with one :data:`EVENT_ATTEMPT_STARTED` event as
             each attempt begins and one :data:`EVENT_ATTEMPT_RESULT` event as it is judged.
             Neither carries the draft itself — the stream stays light, and the draft is
@@ -209,7 +209,7 @@ async def _call_provider(
     if provider is not None:
         llm = provider
     else:
-        llm = LiteLLMProvider()
+        llm = HTTPProvider()
         llm.require_endpoint(config.provider, config.model, config.api_base)
     return await llm.generate(
         prompt,

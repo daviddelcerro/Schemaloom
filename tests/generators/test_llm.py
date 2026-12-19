@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from schemaloom.generators.endpoint import API_BASE_ENV_VARS
 from schemaloom.generators.llm import (
     _FIELD_GENERATION_SYSTEM_PROMPT,
     FieldGenerationError,
-    LiteLLMProvider,
     LLMGenerationConfig,
+    ProviderRequestError,
     ProviderSpec,
     SemanticGenerator,
 )
@@ -205,136 +203,11 @@ def _config(**overrides: Any) -> LLMGenerationConfig:
 
 
 # ---------------------------------------------------------------------------
-# LiteLLMProvider
+# Endpoint and reasoning settings
 # ---------------------------------------------------------------------------
-
-
-def test_litellm_provider_passes_model_and_prompt_and_parses_response() -> None:
-    recorded: dict[str, Any] = {}
-
-    async def fake_acompletion(**kwargs: Any) -> Any:
-        recorded.update(kwargs)
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="generated text"))]
-        )
-
-    provider = LiteLLMProvider(acompletion=fake_acompletion)
-    result = asyncio.run(
-        provider.generate("Hello there", model="gpt-4o-mini", provider="openai", temperature=0.3)
-    )
-
-    assert result == "generated text"
-    assert recorded["model"] == "gpt-4o-mini"
-    assert recorded["custom_llm_provider"] == "openai"
-    assert recorded["temperature"] == 0.3
-    assert recorded["messages"] == [{"role": "user", "content": "Hello there"}]
-
-
-def test_litellm_provider_parses_dict_response() -> None:
-    async def fake_acompletion(**kwargs: Any) -> Any:
-        return {"choices": [{"message": {"content": "dict text"}}]}
-
-    provider = LiteLLMProvider(acompletion=fake_acompletion)
-    result = asyncio.run(provider.generate("hi", model="m"))
-
-    assert result == "dict text"
-
-
-# ---------------------------------------------------------------------------
-# Endpoint, reasoning switch and reasoning clean-up
-# ---------------------------------------------------------------------------
-
-
-def _recorded_call(answer: str = "ok", **kwargs: Any) -> tuple[str, dict[str, Any]]:
-    """Run one LiteLLMProvider call against a stub and return (text, params sent)."""
-    recorded: dict[str, Any] = {}
-
-    async def fake_acompletion(**params: Any) -> Any:
-        recorded.update(params)
-        return {"choices": [{"message": {"content": answer}}]}
-
-    provider = LiteLLMProvider(acompletion=fake_acompletion)
-    return asyncio.run(provider.generate("hi", model="m", **kwargs)), recorded
-
-
-@pytest.fixture
-def no_base_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in API_BASE_ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
 
 
 _LOCAL = "http://localhost:8080/v1"
-
-
-def test_reasoning_is_switched_off_on_a_self_hosted_endpoint(no_base_url_env: None) -> None:
-    _, params = _recorded_call(provider="openai", api_base=_LOCAL, reasoning=False)
-
-    assert params["api_base"] == _LOCAL
-    assert params["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert "reasoning" not in params
-
-
-def test_base_url_from_the_environment_also_gets_the_switch(
-    no_base_url_env: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("OPENAI_BASE_URL", _LOCAL)
-    _, params = _recorded_call(provider="openai", reasoning=False)
-
-    assert params["api_base"] == _LOCAL
-    assert "extra_body" in params
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"provider": "openai", "api_base": _LOCAL, "reasoning": True},
-        {"provider": "openai", "api_base": _LOCAL},
-        {"provider": "openai", "reasoning": False},
-        {"provider": "openai", "api_base": "https://api.openai.com/v1", "reasoning": False},
-        {"provider": "anthropic", "reasoning": False},
-    ],
-)
-def test_the_switch_is_never_sent_where_it_does_not_belong(
-    no_base_url_env: None, kwargs: dict[str, Any]
-) -> None:
-    """Hosted providers reject unknown parameters, so a stray switch would fail every row."""
-    _, params = _recorded_call(**kwargs)
-
-    assert "extra_body" not in params
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        ("<think>plan it</think>\n\nThe answer.", "The answer."),
-        ("<Thinking>\nline one\nline two\n</Thinking>The answer.", "The answer."),
-        ("plan it\n</think>\n\nThe answer.", "The answer."),
-        ("<think>ran out of tokens", ""),
-        ("  No reasoning here.\n", "  No reasoning here.\n"),
-        ("I think < 3 options remain.", "I think < 3 options remain."),
-    ],
-)
-def test_reasoning_blocks_are_removed_from_the_answer(raw: str, expected: str) -> None:
-    text, _ = _recorded_call(raw)
-
-    assert text == expected
-
-
-def test_an_answer_that_is_only_reasoning_is_retried() -> None:
-    """Nothing left after clean-up is a blank completion, so the retry path handles it."""
-    answers = iter(["<think>never finished", "<think>ok</think>A clean value."])
-
-    async def fake_acompletion(**params: Any) -> Any:
-        return {"choices": [{"message": {"content": next(answers)}}]}
-
-    schema = load_schema_from_dict(_single_field_schema(count=1))
-    generator = SemanticGenerator(
-        schema, _config(max_retries=1), LiteLLMProvider(acompletion=fake_acompletion)
-    )
-    rows = asyncio.run(generator.generate_all(StructuralGenerator(schema).generate_all()))
-
-    entity = next(iter(rows))
-    assert "A clean value." in rows[entity][0].values()
 
 
 def test_a_fallback_never_inherits_the_primary_base_url() -> None:
@@ -364,37 +237,6 @@ def test_field_generation_disables_reasoning_by_default() -> None:
 # ---------------------------------------------------------------------------
 # System prompt
 # ---------------------------------------------------------------------------
-
-
-def test_litellm_provider_prepends_system_message_when_given() -> None:
-    recorded: dict[str, Any] = {}
-
-    async def fake_acompletion(**kwargs: Any) -> Any:
-        recorded.update(kwargs)
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    provider = LiteLLMProvider(acompletion=fake_acompletion)
-    asyncio.run(provider.generate("Write a bio.", model="m", system="Be terse."))
-
-    assert recorded["messages"] == [
-        {"role": "system", "content": "Be terse."},
-        {"role": "user", "content": "Write a bio."},
-    ]
-
-
-def test_litellm_provider_omits_system_message_by_default() -> None:
-    """No ``system`` argument means no system message: the interface stays generic."""
-    recorded: dict[str, Any] = {}
-
-    async def fake_acompletion(**kwargs: Any) -> Any:
-        recorded.update(kwargs)
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    provider = LiteLLMProvider(acompletion=fake_acompletion)
-    asyncio.run(provider.generate("Write a bio.", model="m"))
-
-    assert recorded["messages"] == [{"role": "user", "content": "Write a bio."}]
-    assert all(message["role"] != "system" for message in recorded["messages"])
 
 
 def test_bulk_generation_sends_the_field_generation_system_prompt() -> None:
@@ -589,6 +431,64 @@ def test_retries_with_backoff_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> 
     assert result["item"][0]["text"] == "recovered"
     assert provider.call_count == 3  # two failures + one success
     assert delays == [0.5, 1.0]  # exponential backoff between the retries
+
+
+class RejectsProvider:
+    """Raises the given error on every call and counts them."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+        self.call_count = 0
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.call_count += 1
+        raise self._error
+
+
+def _delays_for(
+    error: Exception, monkeypatch: pytest.MonkeyPatch, **overrides: Any
+) -> tuple[int, list[float]]:
+    """Run one failing field; return how many calls it made and the waits between them."""
+    delays: list[float] = []
+
+    async def record(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr("schemaloom.generators.llm.asyncio.sleep", record)
+    schema = load_schema_from_dict(_single_field_schema(count=1))
+    provider = RejectsProvider(error)
+    config = _config(max_retries=2, retry_base_delay_seconds=0.5, **overrides)
+    with pytest.raises(FieldGenerationError):
+        asyncio.run(
+            SemanticGenerator(schema, config, provider).generate_all(
+                StructuralGenerator(schema).generate_all()
+            )
+        )
+    return provider.call_count, delays
+
+
+@pytest.mark.parametrize("status", [400, 401, 404])
+def test_an_error_the_same_request_cannot_fix_is_not_retried(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _delays_for(ProviderRequestError("no", status=status), monkeypatch) == (1, [])
+
+
+def test_a_rate_limit_waits_as_long_as_the_server_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = ProviderRequestError("slow down", status=429, retry_after_seconds=7.0)
+    assert _delays_for(error, monkeypatch) == (3, [7.0, 7.0])
+
+
+def test_an_absurd_wait_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = ProviderRequestError("slow down", status=429, retry_after_seconds=3600.0)
+    assert _delays_for(error, monkeypatch) == (3, [60.0, 60.0])
+
+
+@pytest.mark.parametrize("status", [None, 408, 500, 503])
+def test_a_passing_failure_is_retried_with_backoff(
+    status: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _delays_for(ProviderRequestError("x", status=status), monkeypatch) == (3, [0.5, 1.0])
 
 
 # ---------------------------------------------------------------------------

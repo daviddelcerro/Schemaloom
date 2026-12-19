@@ -10,8 +10,8 @@ and ``generate`` reuse the library's INFO logging (``--quiet``/``--verbose`` shi
 CLI-boundary failures print one clean line and exit non-zero; ``--debug`` re-raises the
 traceback.
 
-Secrets: never reads, prints, or accepts provider API keys; ``litellm`` reads credentials
-from its standard environment variables downstream.
+Secrets: never reads, prints, or accepts provider API keys; credentials are read from the
+providers' standard environment variables.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ _LOG_HANDLER_NAME = "schemaloom-cli"
 
 
 class Provider(str, Enum):
-    """A supported LLM provider name, passed through to ``litellm``."""
+    """A supported LLM provider name."""
 
     OLLAMA = "ollama"
     OPENAI = "openai"

@@ -10,7 +10,7 @@ from .context import PromptContextError, build_prompt
 from .llm import (
     FieldGenerationError,
     GenerationFailure,
-    LiteLLMProvider,
+    HTTPProvider,
     LLMGenerationConfig,
     LLMGenerationError,
     LLMProvider,
@@ -43,7 +43,7 @@ __all__ = [
     "LLMGenerationConfig",
     "LLMGenerationError",
     "LLMProvider",
-    "LiteLLMProvider",
+    "HTTPProvider",
     "PromptContextError",
     "ProviderAttempt",
     "ProviderSpec",

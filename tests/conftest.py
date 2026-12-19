@@ -10,6 +10,12 @@ import numpy as np
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own ``.env`` out of every test."""
+    monkeypatch.setattr("schemaloom.generators.llm.load_env_file", lambda: None)
+
+
 @pytest.fixture
 def without_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make ``sentence_transformers`` look uninstalled, whatever this environment has."""

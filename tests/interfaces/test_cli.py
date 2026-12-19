@@ -374,7 +374,6 @@ def test_generate_without_an_endpoint_explains_what_to_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The default model needs a server; failing up front beats exhausting every row."""
-    # Empty rather than deleted: litellm reads a local .env but never overrides a set name.
     monkeypatch.setenv("OPENAI_BASE_URL", "")
     monkeypatch.setenv("OPENAI_API_BASE", "")
     schema_path = _write_llm_schema(tmp_path, user_count=1, post_count=1)

@@ -15,8 +15,8 @@ detail that may move. A one-shot generation is::
 :class:`RunConfig` is the shared configuration surface — the CLI, this API and the REST
 layer all express a run as one — so no interface can grow behaviour the others cannot.
 
-Secrets: no entry point here accepts a provider API key; ``litellm`` reads credentials from
-its standard environment variables.
+Secrets: no entry point here accepts a provider API key; credentials are read from the
+providers' standard environment variables.
 """
 
 from importlib.metadata import PackageNotFoundError, version

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Optional
 
-from ..generators.llm import LLMGenerationConfig, LLMProvider, LiteLLMProvider
+from ..generators.llm import LLMGenerationConfig, LLMProvider, HTTPProvider
 
 _logger = logging.getLogger(__name__)
 
@@ -233,11 +233,11 @@ class LLMPlausibilityChecker(PlausibilityChecker):
         Args:
             config: Provider/model to audit with — the same one the run generates with,
                 unless the caller passes a different config.
-            provider: The provider to call; defaults to the litellm-backed one.
+            provider: The provider to call; defaults to :class:`HTTPProvider`.
             schema_name: Dataset name, as domain context for the audit prompt.
         """
         self._config = config
-        self._provider = provider if provider is not None else LiteLLMProvider()
+        self._provider = provider if provider is not None else HTTPProvider()
         self.schema_name = schema_name
 
     async def check(

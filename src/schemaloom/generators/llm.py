@@ -2,17 +2,17 @@
 
 For each ``llm`` field it builds a prompt from the row's already-generated values (via
 :func:`schemaloom.generators.context.build_prompt`) and calls a provider through the single
-:class:`LLMProvider` interface. The only implementation, :class:`LiteLLMProvider`, defers
-provider plumbing to ``litellm``, so there is no per-provider branching here. Provider,
-model, fallback chain, temperature and concurrency/retry knobs are all config
+:class:`LLMProvider` interface. The only implementation, :class:`HTTPProvider`, calls the
+providers' HTTP APIs, and nothing outside it branches per provider. Provider, model,
+fallback chain, temperature and concurrency/retry knobs are all config
 (:class:`LLMGenerationConfig`), never hardcoded. Calls are capped by one shared semaphore;
 each provider is retried with backoff, then the next in the chain is tried, and a field
 that exhausts every provider raises :class:`FieldGenerationError` rather than inventing a
 placeholder. :meth:`SemanticGenerator.iter_batches` mirrors the structural batch interface
 so the pipeline can stream.
 
-Secrets: API keys are never read, logged, or persisted here; ``litellm`` reads them from
-its standard environment variables.
+Secrets: API keys come from the providers' standard environment variables, go into the request
+header and nowhere else: not into config, logs, or error messages.
 """
 
 from __future__ import annotations
@@ -20,18 +20,27 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import ssl
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..schema.models import LLMField, Schema
 from .context import build_prompt
 from .endpoint import (
+    DEFAULT_PROVIDER,
+    MissingEndpointError,
     is_self_hosted_openai,
+    load_env_file,
+    provider_info,
     require_endpoint,
     resolve_api_base,
+    resolve_api_key,
     validate_api_base,
 )
 from .structural import GeneratedData
@@ -39,6 +48,14 @@ from .structural import GeneratedData
 _logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_CONCURRENCY = 8
+
+_ANTHROPIC_VERSION = "2026-10-21"
+# Required by that API, and it covers the model's thinking as well as the text.
+_ANTHROPIC_MAX_TOKENS = 16_000
+
+_MAX_ERROR_LENGTH = 500
+# A server may ask for minutes; past this, failing over is better than a stalled run.
+_MAX_RETRY_AFTER_SECONDS = 60.0
 
 # System prompt every field generation/regeneration call carries (never interpolated).
 # Stating the rules up front cheaply reduces meta-commentary/placeholder leakage from
@@ -114,7 +131,7 @@ class ProviderSpec(BaseModel):
     """A single provider+model endpoint.
 
     Attributes:
-        provider: A ``litellm`` provider name (e.g. ``"openai"``, ``"ollama"``).
+        provider: A provider name (e.g. ``"openai"``, ``"ollama"``).
         model: The model name within that provider (e.g. ``"gpt-4o-mini"``).
         api_base: Base URL of the endpoint; ``None`` uses the environment or the provider's
             own.
@@ -236,6 +253,31 @@ class EmptyCompletionError(LLMGenerationError):
     """
 
 
+class ProviderRequestError(LLMGenerationError):
+    """A request to a provider failed or was answered with an HTTP error.
+
+    Attributes:
+        status: The HTTP status, or ``None`` when no answer arrived.
+        retry_after_seconds: How long the server asked to wait, if it said so.
+    """
+
+    def __init__(
+        self, message: str, *, status: int | None = None, retry_after_seconds: float | None = None
+    ) -> None:
+        self.status = status
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(message)
+
+    @property
+    def is_permanent(self) -> bool:
+        """Whether sending the same request again would get the same refusal."""
+        return (
+            self.status is not None
+            and 400 <= self.status < 500
+            and self.status not in (408, 409, 425, 429)
+        )
+
+
 class FieldGenerationError(LLMGenerationError):
     """Every provider (and its retries) was exhausted for one field; no placeholder used.
 
@@ -253,7 +295,7 @@ class FieldGenerationError(LLMGenerationError):
 
 
 # ---------------------------------------------------------------------------
-# Provider interface + litellm implementation
+# Provider interface + HTTP implementation
 # ---------------------------------------------------------------------------
 
 
@@ -283,65 +325,187 @@ class LLMProvider(Protocol):
         ...
 
 
-class LiteLLMProvider:
-    """:class:`LLMProvider` backed by ``litellm.acompletion`` (no per-provider branching).
+class HTTPProvider:
+    """:class:`LLMProvider` that calls the providers' HTTP APIs directly.
+
+    OpenAI, Gemini, Ollama and self-hosted servers share the OpenAI chat format; Anthropic
+    has its own. Each call makes one request and never retries on its own, so the retry
+    count and the timeout mean what the configuration says. The one exception is a model
+    that rejects ``temperature``: the request is repeated without it, and later calls to
+    that model leave it out.
 
     Args:
-        acompletion: Override for ``litellm.acompletion`` (a test stub). When ``None``,
-            ``litellm`` is imported lazily on first use, staying an optional dependency.
+        transport: Override for the HTTP transport (a test stub).
     """
 
-    def __init__(self, acompletion: Any = None) -> None:
-        self._acompletion = acompletion
-
-    def _resolve_acompletion(self) -> Any:
-        if self._acompletion is not None:
-            return self._acompletion
-        import litellm  # imported lazily: keeps litellm an optional call-time dependency
-
-        # Otherwise litellm prints a banner to stdout per call for any model id with a prefix
-        # it does not know (such as "Qwen/..."), burying the run summary.
-        litellm.suppress_debug_info = True
-        return litellm.acompletion
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
+        self._no_temperature: set[tuple[str, str]] = set()
 
     def require_endpoint(self, provider: str, model: str, api_base: str | None) -> None:
-        """Raise ``MissingEndpointError`` if the default model has no server to run on."""
-        self._resolve_acompletion()  # importing litellm may load a .env
+        """Raise ``MissingEndpointError`` if a call could not even be attempted.
+
+        That is: the default model has no server, the provider is unknown, or its key is
+        not set.
+        """
+        load_env_file()
         require_endpoint(provider, model, api_base)
+        resolve_api_key(provider, resolve_api_base(provider, api_base))
 
     async def generate(
-        self, prompt: str, *, model: str, system: str | None = None, **kwargs: Any
+        self,
+        prompt: str,
+        *,
+        model: str,
+        system: str | None = None,
+        provider: str = DEFAULT_PROVIDER,
+        api_base: str | None = None,
+        reasoning: bool | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
     ) -> str:
-        """Generate text via ``litellm.acompletion`` and return the message content.
+        """Send one chat request and return the answer's text.
 
-        ``reasoning=False`` switches the model's thinking off where the endpoint is a
-        self-hosted OpenAI-compatible server; ``None`` or ``True`` leaves its default. Any
-        reasoning block that still reaches the text is removed.
+        Args:
+            prompt: The user message.
+            model: The model name within the provider.
+            system: Optional system message.
+            provider: A provider name known to :mod:`schemaloom.generators.endpoint`.
+            api_base: Base URL; ``None`` uses the environment or the provider's own.
+            reasoning: ``False`` switches the model's thinking off where the endpoint is a
+                self-hosted OpenAI-compatible server; otherwise its default stays. Any
+                reasoning block that still reaches the text is removed.
+            temperature: Sampling temperature. Anthropic no longer accepts one, so it is
+                never sent there.
+            timeout: Seconds allowed for each request, from connecting to the last byte.
+
+        Raises:
+            MissingEndpointError: If the provider is unknown or its key is not set.
+            ProviderRequestError: If the request fails or is answered with an error.
+            LLMGenerationError: If the answer holds no text.
         """
-        provider = kwargs.pop("provider", None)
-        reasoning = kwargs.pop("reasoning", None)
-        # Resolved first: importing litellm may load a .env into the environment.
-        acompletion = self._resolve_acompletion()
-        api_base = resolve_api_base(provider or "", kwargs.pop("api_base", None))
-        messages: list[dict[str, str]] = []
+        load_env_file()
+        info = provider_info(provider)
+        resolved_base = resolve_api_base(provider, api_base)
+        key = resolve_api_key(provider, resolved_base)
+        base = (resolved_base or info.default_base).rstrip("/")
+        messages = [{"role": "user", "content": prompt}]
+        body: dict[str, Any] = {"model": model, "messages": messages}
+        headers: dict[str, str] = {}
+
+        if provider == "anthropic":
+            url = f"{base.removesuffix('/v1')}/v1/messages"
+            headers = {"x-api-key": key or "", "anthropic-version": _ANTHROPIC_VERSION}
+            body["max_tokens"] = _ANTHROPIC_MAX_TOKENS
+            if system is not None:
+                body["system"] = system
+            return strip_reasoning(_anthropic_text(await self._post(url, headers, body, timeout)))
+
+        if provider == "ollama":  # its variable and its docs name the server without /v1
+            base = f"{base.removesuffix('/v1')}/v1"
+        url = f"{base}/chat/completions"
+        if key is not None:
+            headers["authorization"] = f"Bearer {key}"
         if system is not None:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-        params: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-        }
-        if provider is not None:
-            params["custom_llm_provider"] = provider
-        if api_base is not None:
-            params["api_base"] = api_base
-        params.update(kwargs)
-        if reasoning is False and is_self_hosted_openai(provider or "", api_base):
-            # In extra_body because litellm does not know the parameter, and only for
-            # self-hosted servers because OpenAI itself rejects unknown ones.
-            params["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
-        response = await acompletion(**params)
-        return strip_reasoning(_extract_text(response))
+            messages.insert(0, {"role": "system", "content": system})
+        if reasoning is False and is_self_hosted_openai(provider, resolved_base):
+            # Only for self-hosted servers: OpenAI itself rejects unknown parameters.
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        if temperature is not None and (url, model) not in self._no_temperature:
+            try:
+                answer = await self._post(
+                    url, headers, {**body, "temperature": temperature}, timeout
+                )
+                return strip_reasoning(_openai_text(answer))
+            except ProviderRequestError as exc:
+                if exc.status not in (400, 422) or "temperature" not in str(exc).lower():
+                    raise
+            if (url, model) not in self._no_temperature:
+                self._no_temperature.add((url, model))
+                _logger.warning(
+                    "%s/%s does not accept temperature=%s; using the model's own setting",
+                    provider,
+                    model,
+                    temperature,
+                )
+        return strip_reasoning(_openai_text(await self._post(url, headers, body, timeout)))
+
+    async def _post(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float | None
+    ) -> Any:
+        """POST ``body`` and return the decoded JSON, turning any failure into one error type."""
+        try:
+            # httpx limits each read, not the whole call, so the deadline is enforced here.
+            async with asyncio.timeout(timeout):
+                async with httpx.AsyncClient(
+                    transport=self._transport, verify=_ssl_context(), timeout=None
+                ) as client:
+                    response = await client.post(url, headers=headers, json=body)
+        except TimeoutError:
+            raise ProviderRequestError(f"no answer within {timeout:g} seconds") from None
+        except httpx.HTTPError as exc:
+            raise ProviderRequestError(
+                f"could not reach {urlsplit(url).hostname}: {type(exc).__name__}"
+            ) from None
+        if not response.is_success:
+            raise _request_error(response, headers)
+        try:
+            return response.json()
+        except ValueError:
+            raise ProviderRequestError("the server's answer is not JSON") from None
+
+
+@lru_cache(maxsize=1)
+def _ssl_context() -> ssl.SSLContext:
+    """Return one shared context: building it costs far more than opening a connection."""
+    return httpx.create_ssl_context()
+
+
+def _request_error(response: httpx.Response, headers: dict[str, str]) -> ProviderRequestError:
+    """Describe an error answer without ever repeating the key it was sent with."""
+    status = response.status_code
+    if status in (401, 403):
+        # Providers quote part of the rejected key in these, so the text is dropped.
+        detail = "the API key was rejected or lacks access to this model"
+    else:
+        detail = " ".join(response.text.split())
+        for value in headers.values():
+            secret = value.removeprefix("Bearer ")
+            if secret:
+                detail = detail.replace(secret, "***")
+        detail = detail[:_MAX_ERROR_LENGTH]
+    try:
+        retry_after = max(0.0, float(response.headers.get("retry-after", "")))
+    except ValueError:  # absent, or given as a date
+        retry_after = None
+    return ProviderRequestError(
+        f"HTTP {status}: {detail}", status=status, retry_after_seconds=retry_after
+    )
+
+
+def _openai_text(answer: Any) -> str:
+    """Return the message text of an OpenAI-format answer."""
+    try:
+        content = answer["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise LLMGenerationError("the server's answer is not a chat completion") from None
+    if not isinstance(content, str):
+        raise LLMGenerationError("provider returned an empty message with no content")
+    return content
+
+
+def _anthropic_text(answer: Any) -> str:
+    """Return the text of an Anthropic answer, whose other blocks hold the model's thinking."""
+    try:
+        blocks = answer["content"]
+        text = "".join(block["text"] for block in blocks if block["type"] == "text")
+        stop_reason = answer.get("stop_reason")
+    except (KeyError, TypeError, AttributeError):
+        raise LLMGenerationError("the server's answer is not a message") from None
+    if stop_reason in ("refusal", "max_tokens"):
+        # Either one can leave half a text behind, which would pass for a whole value.
+        raise LLMGenerationError(f"the model stopped early ({stop_reason})")
+    return text
 
 
 _REASONING_TAG = r"(?:think|thinking|reasoning)"
@@ -368,17 +532,6 @@ def strip_reasoning(text: str) -> str:
     cleaned = _REASONING_ORPHAN_CLOSE.sub("", cleaned)
     cleaned = _REASONING_UNCLOSED.sub("", cleaned)
     return text if cleaned == text else cleaned.strip()
-
-
-def _extract_text(response: Any) -> str:
-    """Pull the assistant message text out of a litellm/OpenAI-shaped response."""
-    choices = response["choices"] if isinstance(response, dict) else response.choices
-    first = choices[0]
-    message = first["message"] if isinstance(first, dict) else first.message
-    content = message["content"] if isinstance(message, dict) else message.content
-    if content is None:
-        raise LLMGenerationError("provider returned an empty message with no content")
-    return content
 
 
 # ---------------------------------------------------------------------------
@@ -414,11 +567,11 @@ class SemanticGenerator:
         Args:
             schema: A validated schema (consumed, never re-validated).
             config: LLM provider/model, fallback chain, concurrency and retry knobs.
-            provider: The provider to call. Defaults to :class:`LiteLLMProvider`.
+            provider: The provider to call. Defaults to :class:`HTTPProvider`.
         """
         self.schema = schema
         self.config = config
-        self.provider = provider if provider is not None else LiteLLMProvider()
+        self.provider = provider if provider is not None else HTTPProvider()
         # Rows a `when` condition excluded, per (entity, field): the run reports them so a
         # half-empty column reads as intent rather than as a silent failure.
         self.skipped: dict[tuple[str, str], int] = {}
@@ -678,6 +831,9 @@ class SemanticGenerator:
     ) -> str:
         """Call one provider, retrying with exponential backoff up to ``max_retries``.
 
+        A server that says how long to wait is obeyed, within reason. An error that another
+        identical request cannot fix (a bad key, an unknown model) is raised at once.
+
         Every field generation passes through here, so ``_FIELD_GENERATION_SYSTEM_PROMPT``
         is attached at this one point for both the bulk and regeneration paths.
 
@@ -710,9 +866,17 @@ class SemanticGenerator:
                         f"{spec.provider}/{spec.model} returned an empty completion"
                     )
                 return text
+            except MissingEndpointError:
+                raise
             except Exception as exc:  # noqa: BLE001 - retried, then bubbled to fallback
                 last_error = exc
+                delay = self.config.retry_base_delay_seconds * (2**attempt)
+                if isinstance(exc, ProviderRequestError):
+                    if exc.is_permanent:
+                        raise
+                    asked = min(exc.retry_after_seconds or 0.0, _MAX_RETRY_AFTER_SECONDS)
+                    delay = max(delay, asked)
                 if attempt < self.config.max_retries:
-                    await asyncio.sleep(self.config.retry_base_delay_seconds * (2**attempt))
+                    await asyncio.sleep(delay)
         assert last_error is not None  # the loop runs at least once
         raise last_error

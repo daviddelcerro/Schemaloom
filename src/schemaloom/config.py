@@ -27,8 +27,8 @@ class RunConfig:
     Attributes:
         seed: Structural-generation seed override; ``None`` keeps the schema's seed.
         row_overrides: Per-entity row-count overrides, applied to the loaded schema.
-        provider: LLM provider name passed to ``litellm``. The default, ``"openai"``, also
-            covers any OpenAI-compatible server named by ``api_base``.
+        provider: LLM provider name. The default, ``"openai"``, also covers any
+            OpenAI-compatible server named by ``api_base``.
         model: Model name within that provider.
         api_base: Base URL of the provider's endpoint; ``None`` falls back to the
             environment, then to the provider's own. Never carries a credential.

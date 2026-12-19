@@ -40,7 +40,7 @@ from .exporters.jsonl import JsonlExporter
 from .generators.llm import (
     FieldGenerationError,
     GenerationFailure,
-    LiteLLMProvider,
+    HTTPProvider,
     LLMGenerationConfig,
     LLMProvider,
     SemanticGenerator,
@@ -426,7 +426,7 @@ def generate_dataset(
         provider_config: LLM provider/model, fallback chain, temperature, concurrency/retry
             knobs. ``max_retries`` is also the per-field curation-regeneration budget.
         provider: The :class:`~schemaloom.generators.llm.LLMProvider` to call; defaults to the
-            litellm-backed provider (tests inject a stub).
+            built-in HTTP provider (tests inject a stub).
         batch_size: Rows per structural/semantic/curation/export batch. Must be positive.
         output_format: Export format: ``"jsonl"`` (default), ``"csv"``, ``"json"``,
             ``"parquet"``, ``"hf"``, or ``"sql"``.
@@ -472,7 +472,7 @@ def generate_dataset(
     structural_gen = StructuralGenerator(schema, seed=seed)
     has_llm_fields = any(_llm_field_order(schema, name) for name in schema.entities)
     if provider is None and has_llm_fields:
-        LiteLLMProvider().require_endpoint(
+        HTTPProvider().require_endpoint(
             provider_config.provider, provider_config.model, provider_config.api_base
         )
     semantic_gen = SemanticGenerator(schema, provider_config, provider)

@@ -129,9 +129,10 @@ The default model is Qwen4-35B-A3B (`Qwen/Qwen4-35B-A3B`) behind any server that
 OpenAI API. Point `--api-base` at it, up to and including `/v1`:
 
 ```bash
-export OPENAI_API_KEY=local   # any non-empty value if your server does not check keys
 schemaloom generate examples/schemas/emails.yaml --api-base http://localhost:8080/v1
 ```
+
+If your server checks keys, put its key in `OPENAI_API_KEY`.
 
 `OPENAI_BASE_URL` sets the same thing from the environment; the flag wins. If the server
 publishes the model under another name, pass it with `--model` (`GET /v1/models` lists them).
@@ -147,14 +148,21 @@ Other providers keep their own default.
 schemaloom generate examples/schemas/emails.yaml --provider ollama --model llama3
 ```
 
+It calls `http://localhost:11434` unless `OLLAMA_API_BASE` or `--api-base` says otherwise.
+
 #### Hosted providers
 
-Set the provider's standard API key environment variable:
+Set the provider's API key environment variable: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or
+`GEMINI_API_KEY`. A `.env` file in the working directory is read too.
 
 ```bash
 export OPENAI_API_KEY=...   # provider key comes from the environment, never the schema
 schemaloom generate examples/schemas/emails.yaml --provider openai --model gpt-4o-mini
 ```
+
+Any other service that speaks the OpenAI API works as `--provider openai` with its own
+`--api-base`. Some models do not accept a temperature: they run with their own setting, and
+for OpenAI-format providers the log says so.
 
 Running locally from a source checkout (before installing the package), use
 `python -m schemaloom` in place of `schemaloom`, e.g.

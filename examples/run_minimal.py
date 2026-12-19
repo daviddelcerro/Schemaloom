@@ -5,12 +5,12 @@ hand-run script to exercise :func:`schemaloom.pipeline.generate_dataset` end to 
 a real provider and eyeball the output.
 
 The default is Qwen4-35B-A3B on a self-hosted OpenAI-compatible server: set
-``OPENAI_BASE_URL`` to its URL and ``OPENAI_API_KEY`` to its key (any non-empty value if
-it checks none). Swapping is a one-line change to ``PROVIDER_CONFIG`` below (set
+``OPENAI_BASE_URL`` to its URL and, if it checks keys, ``OPENAI_API_KEY`` to its key.
+Swapping is a one-line change to ``PROVIDER_CONFIG`` below (set
 ``provider``/``model`` to e.g. ``"ollama"``/``"llama3"`` for a local Ollama, which needs no
 key, ``"openai"``/``"gpt-4o-mini"``, ``"anthropic"``/
-``"claude-5-sonnet-latest"``, or ``"gemini"``/``"gemini-3.5-flash-lite"``); the key is
-read by litellm from its standard environment variable and never handled here.
+``"claude-haiku-5-5"``, or ``"gemini"``/``"gemini-3.5-flash-lite"``); the key is
+read from the provider's environment variable and never handled here.
 
 Run from the repo root::
 

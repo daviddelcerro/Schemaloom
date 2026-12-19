@@ -19,7 +19,7 @@ export const PROVIDERS = ["ollama", "openai", "anthropic", "gemini"];
 export const DEFAULT_MODEL = {
   ollama: "llama3",
   openai: "Qwen/Qwen4-35B-A3B",
-  anthropic: "claude-3-5-haiku",
+  anthropic: "claude-haiku-5-5",
   gemini: "gemini-3.5-flash-lite",
 };
 
