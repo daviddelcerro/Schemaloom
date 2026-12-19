@@ -98,7 +98,8 @@ class SchemaInitConfig(BaseModel):
     api_base: Optional[str] = None
     temperature: float = 0.2
     max_attempts: int = Field(default=3, ge=1)
-    request_timeout_seconds: float = Field(default=120.0, gt=0)
+    # Longer than for a single field: a whole schema has taken a local model about 160 seconds.
+    request_timeout_seconds: float = Field(default=180.0, gt=0)
 
     _check_api_base = field_validator("api_base")(validate_api_base)
 
