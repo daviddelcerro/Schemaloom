@@ -31,7 +31,6 @@ dependencies = [
     "typer>=0.12",
     "fastapi",
     "uvicorn",
-    "pandas",
     "sqlalchemy",
     "pyyaml",
 ]
