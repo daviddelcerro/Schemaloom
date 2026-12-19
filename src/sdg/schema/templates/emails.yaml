@@ -67,7 +67,7 @@ entities:
         prompt: >-
           Write the body of an email with the subject "{subject}" from
           {sender.full_name} to {recipient.full_name}, sent on {sent_at}.
-          Keep it professional, but vary the length, the structure and the
+          Keep it professional and under 200 words, but vary the length, the structure and the
           register across emails — some short and direct, some with a couple of
           bullet points, some a single paragraph — so bodies do not converge on
           the same corporate template.
