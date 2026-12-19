@@ -22,7 +22,7 @@ clean, diverse, curated dataset.
 ## Installation
 
 ```bash
-pip install schemaloom                # not yet published
+pip install schemaloom
 pip install "schemaloom[embeddings]"  # with an extra, see below
 ```
 
@@ -54,7 +54,9 @@ embedding model.
 ## Quickstart
 
 The CLI has three commands: `init` (draft a schema from a description), `validate` (load and
-check a schema) and `generate` (run the pipeline and write the dataset).
+check a schema) and `generate` (run the pipeline and write the dataset). The `examples/` files
+used below come with the source, not with the installed package; any schema of your own works the
+same.
 
 ### Draft a schema
 

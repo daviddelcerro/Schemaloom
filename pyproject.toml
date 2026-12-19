@@ -8,7 +8,21 @@ version = "0.1.0"
 description = "Domain-agnostic synthetic dataset generator: structural generation (Faker + statistical rules), LLM-based free text (multi-provider), and quality curation."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "David del Cerro Domínguez", email = "daviddelcerrod@gmail.com" }]
+keywords = ["synthetic-data", "dataset-generation", "llm", "faker", "schema", "test-data"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "pydantic>=2.0",
     "faker",
@@ -21,6 +35,10 @@ dependencies = [
     "sqlalchemy",
     "pyyaml",
 ]
+
+[project.urls]
+Repository = "https://github.com/daviddelcerro/Schemaloom"
+Issues = "https://github.com/daviddelcerro/Schemaloom/issues"
 
 [project.optional-dependencies]
 # Semantic dedup and diversity. Pulls in torch, by far the largest part of an install; without
