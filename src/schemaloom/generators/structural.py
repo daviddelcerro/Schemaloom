@@ -80,6 +80,10 @@ class UnsatisfiableConstraintError(GeneratorConfigError):
     """Raised when a relation constraint (e.g. ``!=``) can never be satisfied."""
 
 
+class NoParentRowsError(GeneratorConfigError):
+    """Raised when curation kept no row of an entity that another one points at."""
+
+
 # ---------------------------------------------------------------------------
 # Derivation registry
 # ---------------------------------------------------------------------------
@@ -369,7 +373,9 @@ class StructuralGenerator:
             collected[ename].extend(batch)
         return collected
 
-    def iter_batches(self, batch_size: int) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    def iter_batches(
+        self, batch_size: int, *, accepted: GeneratedData | None = None
+    ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
         """Yield ``(entity_name, batch)`` pairs of at most ``batch_size`` rows.
 
         Entities in dependency-first order, rows in row order. Concatenating all batches
@@ -377,22 +383,34 @@ class StructuralGenerator:
 
         Args:
             batch_size: Maximum rows per yielded batch. Must be positive.
+            accepted: The rows the caller kept, per entity. The caller adds to it after each
+                batch, and foreign keys are drawn from it only, so that none points at a
+                discarded row. Defaults to keeping every row.
 
         Yields:
             Tuples of the entity name and a list of freshly generated rows.
 
         Raises:
             ValueError: If ``batch_size`` is not positive.
+            NoParentRowsError: If ``accepted`` holds no row of an entity that another needs.
             UnsatisfiableConstraintError: If a relation constraint cannot be met.
         """
         if batch_size <= 0:
             raise ValueError(f"batch_size must be positive (got {batch_size})")
-        yield from self._iter_batches(batch_size=batch_size)
+        yield from self._iter_batches(batch_size=batch_size, accepted=accepted)
 
     # -- internal generation ---------------------------------------------
 
-    def _iter_batches(self, batch_size: int | None) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    def _iter_batches(
+        self, batch_size: int | None, accepted: GeneratedData | None = None
+    ) -> Iterator[tuple[str, list[dict[str, Any]]]]:
         """Drive generation across entities, storing completed ones so relations resolve."""
+        if accepted is not None:
+            # Read when an entity starts; by then the caller has judged all of its parents.
+            for ename in self.schema.entity_order():
+                for batch in self._generate_entity(ename, accepted, batch_size):
+                    yield ename, batch
+            return
         generated: GeneratedData = {}
         for ename in self.schema.entity_order():
             rows: list[dict[str, Any]] = []
@@ -587,6 +605,12 @@ class StructuralGenerator:
         for rname, rel in entity.relations.items():
             target_rows = generated[rel.entity]
             target_count = len(target_rows)
+            requested = self.schema.entities[rel.entity].count
+            if target_count == 0:
+                raise NoParentRowsError(
+                    f"Entity {ename!r}: relation {rname!r} needs rows of {rel.entity!r}, but all "
+                    f"{requested} of them were discarded, so the run cannot continue"
+                )
             id_field = next(iter(self.schema.entities[rel.entity].fields))
             rng = np.random.default_rng(_child_seed_sequence(self.seed, ename, "relation", rname))
             forbidden_from: str | None = None
@@ -597,17 +621,20 @@ class StructuralGenerator:
                 and entity.relations[rel.constraint.other].entity == rel.entity
             ):
                 forbidden_from = rel.constraint.other
+                if target_count < 2:
+                    raise UnsatisfiableConstraintError(
+                        f"Entity {ename!r}: relation {rname!r} must differ from relation "
+                        f"{forbidden_from!r}, but only {target_count} of the {requested} rows of "
+                        f"{rel.entity!r} was kept, so the constraint cannot be satisfied"
+                    )
 
             samplers[rname] = self._make_relation_sampler(
-                ename, rname, rel.entity, target_rows, target_count, id_field, rng, forbidden_from
+                target_rows, target_count, id_field, rng, forbidden_from
             )
         return samplers
 
     def _make_relation_sampler(
         self,
-        ename: str,
-        rname: str,
-        target_entity: str,
         target_rows: list[dict[str, Any]],
         target_count: int,
         id_field: str,
@@ -620,12 +647,6 @@ class StructuralGenerator:
             if forbidden_from is None:
                 index = int(rng.integers(target_count))
             else:
-                if target_count < 2:
-                    raise UnsatisfiableConstraintError(
-                        f"Entity {ename!r}: relation {rname!r} must differ from relation "
-                        f"{forbidden_from!r}, but target entity {target_entity!r} offers no "
-                        "alternative row"
-                    )
                 # Drawn among the other rows, then shifted past the blocked one: same draw as
                 # picking from a list of the allowed rows, without building it for every row.
                 index = int(rng.integers(target_count - 1))

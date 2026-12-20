@@ -26,7 +26,7 @@ from schemaloom.curation.diversity import DiversityAnalyzer
 from schemaloom.curation.plausibility import PlausibilityChecker, PlausibilityFinding
 from schemaloom.generators import llm as llm_module
 from schemaloom.generators.llm import LLMGenerationConfig
-from schemaloom.generators.structural import StructuralGenerator
+from schemaloom.generators.structural import NoParentRowsError, StructuralGenerator
 from schemaloom.pipeline import (
     EVENT_CURATION_DEGRADED,
     GenerationSummary,
@@ -1141,3 +1141,42 @@ def test_audits_do_not_hold_the_next_batch_and_are_all_reported_in_order(tmp_pat
         ("post", (0,)),
         ("post", (3,)),
     ]
+
+
+def _bio_schema(body: tuple[str, list[str]]) -> dict[str, Any]:
+    """Twelve users with a generated ``bio`` and thirty posts that relate to them."""
+    raw = _post_schema(30, body=body)
+    raw["entities"]["user"]["count"] = 12
+    raw["entities"]["user"]["fields"]["bio"] = {
+        "generation_type": "llm",
+        "prompt": "{user_id} bio",
+        "context": ["user_id"],
+    }
+    return raw
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ("{post_id} by {author.full_name}", ["post_id", "author.full_name"]),
+        ("{post_id} body", ["post_id"]),
+    ],
+    ids=["prompt quotes the parent", "prompt does not"],
+)
+def test_no_child_points_at_a_discarded_parent(tmp_path: Path, body: Any) -> None:
+    def script(prompt: str) -> str:
+        discarded = " bio" in prompt and prompt[0] in "01234567"
+        return "Dear [Name]" if discarded else prompt
+
+    summary, posts = _generate(tmp_path, _bio_schema(body), _ScriptedProvider(script), batch_size=5)
+    users = {row["user_id"] for row in _read_jsonl(tmp_path / "out" / "user.jsonl")}
+    assert 0 < len(users) < 12
+    assert summary.rows_per_entity == {"user": len(users), "post": 30}
+    assert {post["author"] for post in posts} <= users
+
+
+def test_the_run_stops_when_every_parent_is_discarded(tmp_path: Path) -> None:
+    provider = _ScriptedProvider(lambda prompt: "Dear [Name]")
+    with pytest.raises(NoParentRowsError, match="all 12 of them were discarded"):
+        _generate(tmp_path, _bio_schema(("{post_id} body", ["post_id"])), provider)
+    assert not any(" body" in prompt for prompt in provider.prompts)
