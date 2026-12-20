@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "schemaloom"
-version = "0.2.0"
+version = "0.3.0"
 description = "Domain-agnostic synthetic dataset generator: structural generation (Faker + statistical rules), LLM-based free text (multi-provider), and quality curation."
 readme = "README.md"
 requires-python = ">=3.11"

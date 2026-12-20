@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
+from schemaloom import schema_ddl
 from schemaloom.generators import structural
 from schemaloom.generators.structural import StructuralGenerator
 from schemaloom.schema import load_schema_from_dict
@@ -118,3 +119,10 @@ def test_readme_formulas_compute_the_documented_values() -> None:
     for row in rows["item"]:
         assert row["total"] == round(row["price"] * row["quantity"], 2)
         assert (row["due"] - row["ordered"]).days == 30
+
+
+def test_the_readme_shows_the_tables_its_schema_gives() -> None:
+    [sql] = _blocks("sql")
+    schema = next(block for block in _blocks("yaml") if "name: helpdesk" in block)
+
+    assert sql == schema_ddl(load_schema_from_dict(yaml.safe_load(schema)))
