@@ -52,6 +52,7 @@ from .generators.llm import (
 from .generators.structural import GeneratedData, StructuralGenerator
 from .schema.loader import load_schema
 from .schema.models import LLMField, Schema
+from .schema.tables import TableSpec, build_tables
 from .schema.types import ColumnType, derive_types
 
 _DEFAULT_BATCH_SIZE = 50
@@ -63,7 +64,7 @@ _CORE_EXPORTERS: dict[str, type[Exporter]] = {
     "csv": CsvExporter,
     "json": JsonArrayExporter,
 }
-# Formats that get the schema-derived ``types=`` column-type map in their constructor.
+# Formats whose columns are declared from the schema, not inferred from the rows.
 _TYPED_FORMATS = ("parquet", "hf", "sql")
 _KNOWN_FORMATS = tuple(_CORE_EXPORTERS) + _TYPED_FORMATS
 
@@ -90,12 +91,12 @@ def _load_typed_exporter(output_format: str) -> type[Exporter]:
 
 
 def _sql_exporter_factory(
-    out_dir: Path, column_types: dict[str, dict[str, ColumnType]], target: Union[str, None]
+    out_dir: Path, tables: Sequence[TableSpec], target: Union[str, None]
 ) -> Callable[[], Exporter]:
     """Return the factory for ``sql``: the standard library for a SQLite file, else SQLAlchemy."""
     path = sqlite_path(target) if target else None
     if not target or path is not None:
-        return lambda: SQLiteExporter(out_dir, column_types, path=path)
+        return lambda: SQLiteExporter(out_dir, tables, path=path)
     try:
         from .exporters.sql import SQLExporter
     except ImportError as exc:  # sqlalchemy not installed
@@ -103,7 +104,7 @@ def _sql_exporter_factory(
             "writing to a database URL needs the 'sql' extra; install it with "
             '`pip install "schemaloom[sql]"`'
         ) from exc
-    return lambda: SQLExporter(column_types, url=target)
+    return lambda: SQLExporter(tables, url=target)
 
 
 def _build_exporter_factory(
@@ -126,9 +127,9 @@ def _build_exporter_factory(
         core_cls = _CORE_EXPORTERS[output_format]
         return lambda: core_cls(out_dir)
 
-    column_types: dict[str, dict[str, ColumnType]] = derive_types(schema)
     if output_format == "sql":
-        return _sql_exporter_factory(out_dir, column_types, output_target)
+        return _sql_exporter_factory(out_dir, build_tables(schema), output_target)
+    column_types: dict[str, dict[str, ColumnType]] = derive_types(schema)
     typed_cls = _load_typed_exporter(output_format)
     if output_format == "parquet":
         return lambda: typed_cls(out_dir, column_types)
@@ -458,7 +459,8 @@ def generate_dataset(
             ``"parquet"``, ``"hf"``, or ``"sql"``.
         output_target: Destination for a publishing format — a Hub repo (``owner/name``)
             for ``"hf"``, a SQLAlchemy URL for ``"sql"``. ``None`` keeps both local (an
-            on-disk dataset, a SQLite file in ``output_dir``). Ignored by other formats.
+            on-disk dataset, a SQLite file in ``output_dir``). Ignored by other formats. A
+            database named here must not have any of the schema's tables.
         validator: Field validator. Defaults to :class:`FieldValidator`.
         deduplicator: Semantic deduplicator over ``embedding_model`` by default.
         consistency_checker: Defaults to :class:`RuleConsistencyChecker`.
@@ -486,7 +488,9 @@ def generate_dataset(
         SchemaValidationError: If the schema fails to load or validate.
         ValueError: If ``batch_size`` is not positive, ``output_format`` is unknown, or a
             ``row_overrides`` entry names an unknown entity or a non-positive count. Also if
-            the schema has ``llm`` fields and the default model has no base URL to run on.
+            the schema has ``llm`` fields and the default model has no base URL to run on, or
+            the database in ``output_target`` already has one of the tables.
+        IntegrityViolationError: If a row breaks a constraint of its SQL table.
         ProvidersUnavailableError: If too many fields in a row find every provider down.
         NoParentRowsError: If curation kept no row of an entity that another one points at.
             Batches already exported stay on disk.
