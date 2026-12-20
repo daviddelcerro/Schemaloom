@@ -7,6 +7,7 @@ stubbed, so the full CLI boundary is exercised offline.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import yaml
 from typer.testing import CliRunner
 
 import schemaloom.interfaces.cli as cli_module
+from schemaloom import load_schema, schema_ddl
 from schemaloom.curation.dedup import SemanticDeduplicator
 from schemaloom.curation.diversity import DiversityAnalyzer
 from schemaloom.interfaces.cli import app
@@ -184,6 +186,52 @@ def test_validate_missing_file_reports_clean_error(tmp_path: Path) -> None:
     assert result.exit_code != 0
     assert "not found" in result.output
     assert "Traceback" not in result.output
+
+
+# ---------------------------------------------------------------------------
+# ddl
+# ---------------------------------------------------------------------------
+
+
+def test_ddl_prints_only_the_sql() -> None:
+    result = runner.invoke(app, ["ddl", str(_EXAMPLE_EMAILS)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == schema_ddl(load_schema(_EXAMPLE_EMAILS))
+    assert 'FOREIGN KEY ("sender") REFERENCES "person" ("person_id")' in result.stdout
+
+
+def test_ddl_writes_a_file_and_does_not_overwrite_it_unless_forced(tmp_path: Path) -> None:
+    target = tmp_path / "new folder" / "tables.sql"
+    arguments = ["ddl", str(_EXAMPLE_EMAILS), "--dialect", "postgresql", "-o", str(target)]
+
+    assert runner.invoke(app, arguments).exit_code == 0
+    assert "CREATE TABLE person" in target.read_text(encoding="utf-8")
+
+    target.write_text("mine", encoding="utf-8")
+    refused = runner.invoke(app, arguments)
+    assert refused.exit_code == 1
+    assert "--force" in refused.output
+    assert target.read_text(encoding="utf-8") == "mine"
+    assert runner.invoke(app, [*arguments, "--force"]).exit_code == 0
+
+
+def test_ddl_without_the_extra_says_what_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "schemaloom.exporters._sqlalchemy_tables", None)
+
+    result = runner.invoke(app, ["ddl", str(_EXAMPLE_EMAILS), "--dialect", "postgresql"])
+
+    assert result.exit_code == 1
+    assert 'pip install "schemaloom[sql]"' in result.output
+    assert runner.invoke(app, ["ddl", str(_EXAMPLE_EMAILS)]).exit_code == 0
+
+
+def test_ddl_reports_a_broken_schema_like_validate(tmp_path: Path) -> None:
+    path = str(_write_broken_schema(tmp_path))
+    result = runner.invoke(app, ["ddl", path])
+
+    assert result.exit_code == 1
+    assert result.output == runner.invoke(app, ["validate", path]).output
 
 
 # ---------------------------------------------------------------------------

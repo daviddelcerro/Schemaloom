@@ -22,6 +22,7 @@ providers' standard environment variables.
 from importlib.metadata import PackageNotFoundError, version
 
 from .config import RunConfig
+from .exporters.ddl import schema_ddl
 from .generators.llm import LLMGenerationConfig
 from .pipeline import DiscardRecord, GenerationSummary, generate_dataset
 from .runs import RunManager, RunStatus
@@ -56,4 +57,5 @@ __all__ = [
     "list_templates",
     "load_schema",
     "load_schema_from_dict",
+    "schema_ddl",
 ]

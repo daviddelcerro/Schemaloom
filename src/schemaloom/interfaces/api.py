@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..exporters.ddl import schema_ddl
 from ..generators.endpoint import (
     API_BASE_ENV_VARS,
     DEFAULT_MODEL,
@@ -39,7 +40,7 @@ from ..schema.dsl import dsl_catalog
 from ..schema.loader import Schema, SchemaValidationError, load_schema_from_dict
 from ..schema.templates import list_templates
 from ..schema_init import SchemaInitConfig
-from .cli import OutputFormat, Provider
+from .cli import Dialect, OutputFormat, Provider
 
 app = FastAPI(
     title="Schemaloom",
@@ -161,6 +162,15 @@ def _parse_inline_schema(inline_schema: Union[dict[str, Any], str, None]) -> Any
     return inline_schema
 
 
+def _load_inline_schema(inline_schema: Union[dict[str, Any], str, None]) -> Schema:
+    """Return the validated inline schema, failing with ``422`` and one record per problem."""
+    data = _parse_inline_schema(inline_schema)
+    try:
+        return load_schema_from_dict(data)
+    except SchemaValidationError as exc:
+        raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
+
+
 def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
     """Build the success payload for ``POST /validate`` from a validated schema.
 
@@ -208,12 +218,28 @@ async def validate_schema(request: ValidateSchemaRequest) -> dict[str, Any]:
     Calls the schema loader only. Returns ``200`` with the structural summary (enriched for
     the UI's dependency graph), or ``422`` with structured per-problem errors.
     """
-    data = _parse_inline_schema(request.inline_schema)
+    return _schema_to_validation_report(_load_inline_schema(request.inline_schema))
+
+
+class SchemaDdlRequest(ValidateSchemaRequest):
+    """Body for ``POST /schema/ddl``: the inline schema and the SQL dialect to write."""
+
+    dialect: Dialect = Dialect.SQLITE
+
+
+@app.post("/schema/ddl")
+def get_schema_ddl(request: SchemaDdlRequest) -> dict[str, str]:
+    """Return the ``CREATE TABLE`` statements of an inline schema, without starting a run.
+
+    Returns ``200`` with ``dialect`` and ``sql``; ``422`` with structured per-problem errors if
+    the schema is invalid, or with a message if the server lacks the extra the dialect needs.
+    """
+    schema = _load_inline_schema(request.inline_schema)
     try:
-        schema = load_schema_from_dict(data)
-    except SchemaValidationError as exc:
-        raise HTTPException(status_code=422, detail={"errors": exc.errors}) from exc
-    return _schema_to_validation_report(schema)
+        sql = schema_ddl(schema, request.dialect.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"dialect": request.dialect.value, "sql": sql}
 
 
 # ---------------------------------------------------------------------------

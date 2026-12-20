@@ -67,6 +67,35 @@ export async function validateSchema(content) {
 }
 
 /**
+ * Get the CREATE TABLE statements of a schema (POST /schema/ddl). Starts no run.
+ *
+ * Same contract as `validateSchema`: a 422 resolves to the list of errors. A message with no
+ * schema location, such as a server without the `sql` extra, resolves to `message` instead,
+ * because nothing in the editor's text can fix it.
+ *
+ * @param {string} content  Raw YAML or JSON schema text.
+ * @param {"sqlite"|"postgresql"} dialect
+ * @returns {Promise<{ok: true, sql: string} | {ok: false, errors: SchemaError[], message: ?string}>}
+ */
+export async function getSchemaDdl(content, dialect) {
+  const response = await fetch(`${BASE_URL}/schema/ddl`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ schema: content, dialect }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) {
+    return { ok: true, sql: data.sql };
+  }
+  const { detail } = data;
+  if (Array.isArray(detail?.errors)) {
+    return { ok: false, errors: detail.errors, message: null };
+  }
+  const message = typeof detail === "string" ? detail : `Could not write the DDL (${response.status}).`;
+  return { ok: false, errors: [], message };
+}
+
+/**
  * @typedef {Object} DslFieldInfo
  * @property {string} name          DSL key a user writes (the alias, e.g. "from").
  * @property {string} type          Rendered type ("string"|"integer"|"float"|"boolean"|"list"|"datetime"|...).

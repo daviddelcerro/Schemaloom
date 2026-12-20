@@ -6,11 +6,14 @@ per-field ``generation_type``; an invalid one yields structured, per-problem err
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 import schemaloom.interfaces.api as api_module
+from schemaloom import load_schema_from_dict, schema_ddl
 
 _VALID_SCHEMA: dict[str, Any] = {
     "name": "people_and_mail",
@@ -141,3 +144,44 @@ def test_validate_warns_about_a_derivation_the_server_cannot_compute() -> None:
     [warning] = warned.json()["warnings"]
     assert (warning["entity"], warning["field"]) == ("order", "total")
     assert clean.json()["warnings"] == []
+
+
+# ---------------------------------------------------------------------------
+# POST /schema/ddl
+# ---------------------------------------------------------------------------
+
+
+def test_ddl_returns_the_tables_of_the_schema() -> None:
+    with TestClient(api_module.app) as client:
+        sqlite = client.post("/schema/ddl", json={"schema": _VALID_SCHEMA})
+        postgresql = client.post(
+            "/schema/ddl", json={"schema": _VALID_SCHEMA, "dialect": "postgresql"}
+        )
+
+    assert sqlite.status_code == postgresql.status_code == 200
+    assert sqlite.json()["dialect"] == "sqlite"
+    assert sqlite.json()["sql"] == schema_ddl(load_schema_from_dict(_VALID_SCHEMA))
+    assert "CREATE TABLE email_message" in postgresql.json()["sql"]
+
+
+def test_ddl_reports_an_invalid_schema_like_validate() -> None:
+    body = {"schema": {"name": "s", "entities": {"a": {"count": 0, "fields": {}}}}}
+    with TestClient(api_module.app) as client:
+        validate = client.post("/validate", json=body)
+        ddl = client.post("/schema/ddl", json=body)
+
+    assert ddl.status_code == 422
+    assert ddl.json() == validate.json()
+
+
+def test_ddl_without_the_extra_says_what_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "schemaloom.exporters._sqlalchemy_tables", None)
+    with TestClient(api_module.app) as client:
+        response = client.post(
+            "/schema/ddl", json={"schema": _VALID_SCHEMA, "dialect": "postgresql"}
+        )
+        unknown = client.post("/schema/ddl", json={"schema": _VALID_SCHEMA, "dialect": "oracle"})
+
+    assert response.status_code == 422
+    assert 'pip install "schemaloom[sql]"' in response.json()["detail"]
+    assert unknown.status_code == 422

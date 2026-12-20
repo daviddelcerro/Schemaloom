@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from ..schema.tables import TableSpec
+from ..schema.models import Schema
+from ..schema.tables import TableSpec, build_tables
 from ..schema.types import LogicalType
 
 DIALECTS = ("sqlite", "postgresql")
@@ -68,3 +69,19 @@ def create_table_statements(tables: Sequence[TableSpec], dialect: str) -> list[s
             '`pip install "schemaloom[sql]"`'
         ) from exc
     return compile_create_tables(tables, dialect)
+
+
+def schema_ddl(schema: Schema, dialect: str = "sqlite") -> str:
+    """Return the SQL script that creates the tables of ``schema``, without generating data.
+
+    They are the tables ``sql`` output writes to: a primary key, the foreign keys and the
+    ``NOT NULL`` columns of each entity. Parents come before their children.
+
+    Args:
+        schema: A validated schema.
+        dialect: ``"sqlite"``, or ``"postgresql"`` with the ``sql`` extra installed.
+
+    Raises:
+        ValueError: If the dialect is unknown, or needs the ``sql`` extra and it is missing.
+    """
+    return ";\n\n".join(create_table_statements(build_tables(schema), dialect)) + ";\n"

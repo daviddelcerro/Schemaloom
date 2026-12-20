@@ -3,9 +3,9 @@
 Flags are collected into the shared :class:`~schemaloom.config.RunConfig` — the same object the
 REST layer and the library build — so the three interfaces express exactly the same run.
 
-Three commands: ``schemaloom init <description>`` drafts a schema with an LLM; ``schemaloom
+Four commands: ``schemaloom init <description>`` drafts a schema with an LLM; ``schemaloom
 validate <schema_path>`` only loads and validates a schema, reporting its generation order;
-``schemaloom generate <schema_path>`` runs the full pipeline and writes the dataset. ``init``
+``schemaloom ddl <schema_path>`` prints the SQL that creates its tables; ``schemaloom generate <schema_path>`` runs the full pipeline and writes the dataset. ``init``
 and ``generate`` reuse the library's INFO logging (``--quiet``/``--verbose`` shift the level).
 CLI-boundary failures print one clean line and exit non-zero; ``--debug`` re-raises the
 traceback.
@@ -25,6 +25,7 @@ from typing import Optional
 import typer
 
 from ..config import DEFAULT_BATCH_SIZE, RunConfig
+from ..exporters.ddl import schema_ddl
 from ..generators.endpoint import API_BASE_ENV_VARS, DEFAULT_MODEL, DEFAULT_PROVIDER
 from ..generators.structural import missing_derivations
 from ..pipeline import GenerationSummary, generate_dataset
@@ -60,6 +61,13 @@ class OutputFormat(str, Enum):
     PARQUET = "parquet"
     HF = "hf"
     SQL = "sql"
+
+
+class Dialect(str, Enum):
+    """A SQL dialect ``schemaloom ddl`` can write."""
+
+    SQLITE = "sqlite"
+    POSTGRESQL = "postgresql"
 
 
 def _configure_logging(*, quiet: bool, verbose: bool) -> None:
@@ -369,6 +377,47 @@ def validate(
         return
 
     _report_valid_schema(schema)
+
+
+@app.command()
+def ddl(
+    schema_path: Path = typer.Argument(..., help="Path to the schema file (YAML or JSON)."),
+    dialect: Dialect = typer.Option(
+        Dialect.SQLITE,
+        "--dialect",
+        help="SQL dialect; postgresql needs the sql extra.",
+    ),
+    output: Optional[Path] = typer.Option(
+        None, "--output", "-o", help="File to write to, in UTF-8. Omit to print the SQL."
+    ),
+    force: bool = typer.Option(False, "--force", help="Overwrite the output file if it exists."),
+    debug: bool = typer.Option(False, "--debug", help="Re-raise errors with a full traceback."),
+) -> None:
+    """Print the CREATE TABLE statements of a schema.
+
+    They are the tables that --format sql writes to, with their primary keys, foreign keys and
+    NOT NULL columns. No data is generated and no provider is contacted.
+    """
+    try:
+        sql = schema_ddl(load_schema(schema_path), dialect.value)
+        if output is None:
+            typer.echo(sql, nl=False)
+            return
+        if output.exists() and not force:
+            raise FileExistsError(f"{output} already exists; use --force to overwrite it")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(sql, encoding="utf-8")
+    except SchemaValidationError as exc:
+        if debug:
+            raise
+        _report_schema_errors(exc)
+        raise typer.Exit(code=1)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: no raw traceback by default
+        if debug:
+            raise
+        _fail(str(exc))
+        return
+    typer.echo(f"DDL written to {output}")
 
 
 def _report_schema_errors(exc: SchemaValidationError) -> None:
