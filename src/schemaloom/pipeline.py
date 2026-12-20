@@ -488,6 +488,7 @@ def generate_dataset(
             ``row_overrides`` entry names an unknown entity or a non-positive count. Also if
             the schema has ``llm`` fields and the default model has no base URL to run on.
         ProvidersUnavailableError: If too many fields in a row find every provider down.
+        NoParentRowsError: If curation kept no row of an entity that another one points at.
             Batches already exported stay on disk.
     """
     if output_format not in _KNOWN_FORMATS:
@@ -591,7 +592,7 @@ def generate_dataset(
             )
             audits: list[asyncio.Task[list[PlausibilityFinding]]] = []
             stack.push_async_callback(_cancel_all, audits)
-            for entity_name, batch in structural_gen.iter_batches(batch_size):
+            for entity_name, batch in structural_gen.iter_batches(batch_size, accepted=generated):
                 # Graceful cancellation at the batch boundary: never abandon a batch mid-write.
                 if cancel_check():
                     _logger.info("cancellation requested; stopping after exported batches")

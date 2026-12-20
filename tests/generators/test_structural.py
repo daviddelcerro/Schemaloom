@@ -11,6 +11,7 @@ import pytest
 from schemaloom.generators import structural
 from schemaloom.generators.structural import (
     StructuralGenerator,
+    NoParentRowsError,
     UnknownDerivationError,
     UnknownProviderError,
     UnsatisfiableConstraintError,
@@ -389,6 +390,47 @@ def test_unsatisfiable_inequality_raises_at_construction():
     assert "recipient" in message
     assert "sender" in message
     assert "person" in message
+
+
+def _keep(schema_dict: dict, kept: int) -> list[dict]:
+    """Generate in batches, keeping only the last ``kept`` persons; return the messages."""
+    accepted: dict[str, list[dict]] = {"person": [], "message": []}
+    persons = schema_dict["entities"]["person"]["count"]
+    seen = 0
+    for entity, batch in _gen(schema_dict).iter_batches(batch_size=4, accepted=accepted):
+        for row in batch:
+            if entity == "person":
+                seen += 1
+                if seen <= persons - kept:
+                    continue
+            accepted[entity].append(row)
+    person_ids = {row["person_id"] for row in accepted["person"]}
+    assert len(person_ids) == kept
+    for message in accepted["message"]:
+        assert {message["sender"], message["recipient"]} <= person_ids
+        assert message["sender"] != message["recipient"]
+    return accepted["message"]
+
+
+def test_foreign_keys_only_point_at_the_rows_the_caller_kept():
+    messages = _keep(_relational_schema(person_count=10, message_count=100), kept=3)
+    assert len(messages) == 100
+    assert len({message["sender"] for message in messages}) == 3
+
+
+def test_keeping_every_row_changes_nothing():
+    schema = _relational_schema(person_count=10, message_count=100)
+    assert _keep(schema, kept=10) == _gen(schema).generate_all()["message"]
+
+
+def test_children_without_any_kept_parent_stop_with_both_names():
+    with pytest.raises(NoParentRowsError, match=r"'message'.*'sender'.*'person'.*all 10"):
+        _keep(_relational_schema(person_count=10), kept=0)
+
+
+def test_an_inequality_with_one_kept_parent_says_how_many_were_kept():
+    with pytest.raises(UnsatisfiableConstraintError, match=r"'recipient'.*only 1 of the 10"):
+        _keep(_relational_schema(person_count=10), kept=1)
 
 
 # ---------------------------------------------------------------------------
