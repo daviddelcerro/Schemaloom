@@ -11,6 +11,7 @@ import pytest
 from schemaloom.generators import structural
 from schemaloom.generators.structural import (
     StructuralGenerator,
+    EmptyValueError,
     InvalidIdentifierError,
     NoParentRowsError,
     UnknownDerivationError,
@@ -455,8 +456,36 @@ def test_an_identifier_that_repeats_stops_the_run():
 
 def test_an_identifier_that_is_empty_stops_the_run():
     empty = {"generation_type": "faker", "provider": "pyobject"}
+    with pytest.raises(EmptyValueError, match="gave no value in 10 attempts"):
+        _gen(_with_person_id(empty)).generate_all()
+
+
+def test_a_derived_identifier_that_is_empty_stops_the_run():
+    register_derivation("person_id", lambda row, fields, fake: None)
+    empty = {"generation_type": "rule", "rule": "derived", "from": ["full_name"]}
     with pytest.raises(InvalidIdentifierError, match="row 1 is empty"):
         _gen(_with_person_id(empty)).generate_all()
+
+
+def test_a_typed_faker_field_is_drawn_again_when_it_comes_out_empty(monkeypatch):
+    values = iter([None, None, "Lyon", "Turin"])
+    monkeypatch.setattr("faker.providers.address.Provider.city", lambda self: next(values))
+    city = {"city": {"generation_type": "faker", "provider": "city"}}
+    rows = _gen(_person_schema(count=2, extra_fields=city)).generate_all()["person"]
+    assert [row["city"] for row in rows] == ["Lyon", "Turin"]
+
+
+def test_a_typed_faker_field_that_stays_empty_stops_the_run(monkeypatch):
+    monkeypatch.setattr("faker.providers.address.Provider.city", lambda self: None)
+    city = {"city": {"generation_type": "faker", "provider": "city"}}
+    with pytest.raises(EmptyValueError, match=r"'person'.*'city'.*10 attempts"):
+        _gen(_person_schema(extra_fields=city)).generate_all()
+
+
+def test_an_untyped_faker_field_may_be_empty():
+    maybe = {"maybe": {"generation_type": "faker", "provider": "pyobject"}}
+    rows = _gen(_person_schema(extra_fields=maybe)).generate_all()["person"]
+    assert all(row["maybe"] is None for row in rows)
 
 
 def test_a_first_field_nothing_points_at_may_repeat():

@@ -21,6 +21,7 @@ from .llm import (
 )
 from .structural import (
     DerivationFn,
+    EmptyValueError,
     FormulaEvaluationError,
     GeneratedData,
     GeneratorConfigError,
@@ -38,6 +39,7 @@ from .structural import (
 
 __all__ = [
     "DerivationFn",
+    "EmptyValueError",
     "FieldGenerationError",
     "FormulaEvaluationError",
     "GeneratedData",

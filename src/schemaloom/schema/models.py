@@ -351,6 +351,14 @@ class DerivedRule(_RuleBase):
         self.dtype = self.dtype or "string"
         return self
 
+    @property
+    def may_compute_none(self) -> bool:
+        """Whether the value can be ``None`` even if every input has one.
+
+        A registered derivation is arbitrary Python, so it always can.
+        """
+        return self._parsed is None or self._parsed.mentions_none
+
     def compute(self, row: Mapping[str, Any]) -> Any:
         """Compute the field's ``formula`` for one row and check it against ``dtype``.
 

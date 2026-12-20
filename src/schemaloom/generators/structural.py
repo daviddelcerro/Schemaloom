@@ -38,6 +38,7 @@ from ..schema.models import (
     Schema,
     UniformRule,
 )
+from ..schema.tables import is_nullable
 
 GeneratedData = dict[str, list[dict[str, Any]]]
 """Structural output: entity name -> list of row dicts."""
@@ -47,6 +48,9 @@ DerivationFn = Callable[[Mapping[str, Any], Sequence[str], Faker], Any]
 
 # Relative weight of ``hours_peak`` hours versus all other hours.
 _PEAK_HOUR_WEIGHT = 6.0
+
+# Draws before giving up on a Faker field that must have a value.
+_MAX_EMPTY_DRAWS = 10
 
 _UINT64_MASK = 0xFFFFFFFFFFFFFFFF
 
@@ -78,6 +82,10 @@ class FormulaEvaluationError(GeneratorConfigError):
 
 class UnsatisfiableConstraintError(GeneratorConfigError):
     """Raised when a relation constraint (e.g. ``!=``) can never be satisfied."""
+
+
+class EmptyValueError(GeneratorConfigError):
+    """Raised when a Faker field that must have a value keeps coming out empty."""
 
 
 class InvalidIdentifierError(GeneratorConfigError):
@@ -396,6 +404,7 @@ class StructuralGenerator:
 
         Raises:
             ValueError: If ``batch_size`` is not positive.
+            EmptyValueError: If a Faker field that must have a value keeps coming out empty.
             InvalidIdentifierError: If a field that foreign keys point at repeats or is
                 empty.
             NoParentRowsError: If ``accepted`` holds no row of an entity that another needs.
@@ -521,15 +530,26 @@ class StructuralGenerator:
             fake = self._faker_for(field)
             fake.seed_instance(_seed_int(seq))
             provider = field.provider
+            # The same rule that makes the column NOT NULL in a database.
+            attempts = 1 if is_nullable(self.schema.entities[ename], fname) else _MAX_EMPTY_DRAWS
 
             def produce_faker(row: dict[str, Any]) -> Any:
                 try:
-                    return getattr(fake, provider)()
+                    for _ in range(attempts):
+                        value = getattr(fake, provider)()
+                        if value is not None:
+                            break
                 except UnsupportedFeature as exc:  # pragma: no cover - provider-specific
                     raise UnknownProviderError(
                         f"Entity {ename!r}, field {fname!r}: Faker provider "
                         f"{provider!r} is unavailable in this environment ({exc})"
                     ) from exc
+                if value is None and attempts > 1:
+                    raise EmptyValueError(
+                        f"Entity {ename!r}, field {fname!r}: Faker provider {provider!r} gave no "
+                        f"value in {attempts} attempts, and this field must have one"
+                    )
+                return value
 
             return produce_faker
 

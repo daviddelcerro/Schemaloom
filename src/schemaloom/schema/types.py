@@ -136,6 +136,11 @@ _FAKER_PROVIDER_TYPES: dict[str, LogicalType] = {
 }
 
 
+def is_typed_provider(provider: str) -> bool:
+    """Return whether a Faker provider has a known type, rather than falling back to text."""
+    return provider in _FAKER_PROVIDER_TYPES
+
+
 def _element_logical(value: object) -> LogicalType:
     """Return the logical type of a categorical choice (``bool`` before ``int``)."""
     if isinstance(value, bool):
