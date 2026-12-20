@@ -15,7 +15,7 @@ dependency-cycle detection) happens at load time. The generators consume the
 validated models; they never re-validate the DSL.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
@@ -581,6 +581,45 @@ def _toposort(deps: dict[str, set[str]]) -> list[str]:
     return order
 
 
+def _same_but_for_case(names: Iterable[str]) -> list[tuple[str, str]]:
+    """Return the pairs of names that only differ in upper and lower case."""
+    seen: dict[str, str] = {}
+    return [
+        (first, name) for name in names if (first := seen.setdefault(name.lower(), name)) != name
+    ]
+
+
+def _name_errors(entities: Mapping[str, EntityDef]) -> list[str]:
+    """Report names that would share a table, a file or a column, and unusable identifiers.
+
+    Relations and fields are keys of the same row. Names differing only in case are one table
+    or column in SQLite, and one file on Windows and macOS.
+    """
+    errors = [
+        f"Entities {first!r} and {name!r} differ only in upper and lower case; rename one"
+        for first, name in _same_but_for_case(entities)
+    ]
+    for ename, entity in entities.items():
+        for name in entity.relations:
+            if name in entity.fields:
+                errors.append(
+                    f"Entity {ename!r}: {name!r} is both a relation and a field, so the field "
+                    "would replace the foreign key; rename one"
+                )
+        errors.extend(
+            f"Entity {ename!r}: {first!r} and {name!r} differ only in upper and lower case; "
+            "rename one"
+            for first, name in _same_but_for_case([*entity.relations, *entity.fields])
+        )
+        id_name, id_field = next(iter(entity.fields.items()))
+        if isinstance(id_field, LLMField) and id_field.when is not None:
+            errors.append(
+                f"Entity {ename!r}, field {id_name!r}: the first field identifies the row, so it "
+                "cannot have a 'when' that leaves it empty"
+            )
+    return errors
+
+
 class Schema(_Base):
     """A validated synthetic-dataset schema.
 
@@ -613,6 +652,7 @@ class Schema(_Base):
     def _validate_references_and_cycles(self) -> "Schema":
         errors: list[str] = []
         entity_names = set(self.entities)
+        errors.extend(_name_errors(self.entities))
 
         for ename, entity in self.entities.items():
             rel_names = set(entity.relations)

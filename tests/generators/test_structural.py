@@ -11,6 +11,7 @@ import pytest
 from schemaloom.generators import structural
 from schemaloom.generators.structural import (
     StructuralGenerator,
+    InvalidIdentifierError,
     NoParentRowsError,
     UnknownDerivationError,
     UnknownProviderError,
@@ -431,6 +432,37 @@ def test_children_without_any_kept_parent_stop_with_both_names():
 def test_an_inequality_with_one_kept_parent_says_how_many_were_kept():
     with pytest.raises(UnsatisfiableConstraintError, match=r"'recipient'.*only 1 of the 10"):
         _keep(_relational_schema(person_count=10), kept=1)
+
+
+def _with_person_id(field: dict) -> dict:
+    schema = _relational_schema(person_count=5, message_count=5)
+    schema["entities"]["person"]["fields"]["person_id"] = field
+    return schema
+
+
+_TWO_VALUES = {
+    "generation_type": "rule",
+    "rule": "categorical",
+    "choices": ["a", "b"],
+    "weights": [0.5, 0.5],
+}
+
+
+def test_an_identifier_that_repeats_stops_the_run():
+    with pytest.raises(InvalidIdentifierError, match=r"'person'.*'person_id'.*repeats the value"):
+        _gen(_with_person_id(_TWO_VALUES)).generate_all()
+
+
+def test_an_identifier_that_is_empty_stops_the_run():
+    empty = {"generation_type": "faker", "provider": "pyobject"}
+    with pytest.raises(InvalidIdentifierError, match="row 1 is empty"):
+        _gen(_with_person_id(empty)).generate_all()
+
+
+def test_a_first_field_nothing_points_at_may_repeat():
+    schema = _with_person_id(_TWO_VALUES)
+    del schema["entities"]["message"]
+    assert len(_gen(schema).generate_all()["person"]) == 5
 
 
 # ---------------------------------------------------------------------------

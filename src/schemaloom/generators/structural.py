@@ -80,6 +80,10 @@ class UnsatisfiableConstraintError(GeneratorConfigError):
     """Raised when a relation constraint (e.g. ``!=``) can never be satisfied."""
 
 
+class InvalidIdentifierError(GeneratorConfigError):
+    """Raised when the field that foreign keys point at repeats or is empty."""
+
+
 class NoParentRowsError(GeneratorConfigError):
     """Raised when curation kept no row of an entity that another one points at."""
 
@@ -392,6 +396,8 @@ class StructuralGenerator:
 
         Raises:
             ValueError: If ``batch_size`` is not positive.
+            InvalidIdentifierError: If a field that foreign keys point at repeats or is
+                empty.
             NoParentRowsError: If ``accepted`` holds no row of an entity that another needs.
             UnsatisfiableConstraintError: If a relation constraint cannot be met.
         """
@@ -438,16 +444,40 @@ class StructuralGenerator:
 
         chunk = batch_size if batch_size is not None else entity.count
         batch: list[dict[str, Any]] = []
+        id_field = declared_fields[0]
+        # Only where a foreign key would be ambiguous: a log that starts with its timestamp is
+        # fine. Text does not exist yet, and dedup is what rejects a repeated one.
+        check_id = not isinstance(entity.fields[id_field], LLMField) and any(
+            rel.entity == ename
+            for other in self.schema.entities.values()
+            for rel in other.relations.values()
+        )
+        seen_ids: set[Any] = set()
         for _ in range(entity.count):
             row = self._generate_row(
                 entity, declared_fields, field_order, producers, relation_samplers, relation_order
             )
+            if check_id:
+                self._check_identifier(ename, id_field, row[id_field], seen_ids)
             batch.append(row)
             if len(batch) >= chunk:
                 yield batch
                 batch = []
         if batch:
             yield batch
+
+    @staticmethod
+    def _check_identifier(ename: str, id_field: str, value: Any, seen: set[Any]) -> None:
+        """Record a row's identifier, failing if another row could not tell it apart."""
+        if value is not None and value not in seen:
+            seen.add(value)
+            return
+        problem = "is empty" if value is None else f"repeats the value {value!r}"
+        raise InvalidIdentifierError(
+            f"Entity {ename!r}, field {id_field!r}: row {len(seen) + 1} {problem}, but "
+            "foreign keys point at this field to identify the row. Put a field with unique "
+            "values first, such as the Faker provider 'uuid4'"
+        )
 
     def _generate_row(
         self,
