@@ -9,6 +9,7 @@ import SchemaInit from "../SchemaInit/SchemaInit.jsx";
 import { buildSchemaExtensions, insertSnippet, SNIPPETS } from "./schemaAssist.js";
 import { buildFix, applyFix } from "./quickFix.js";
 import { hasComments } from "./schemaModel.js";
+import DdlDownload from "./DdlDownload.jsx";
 import VisualSchemaEditor from "./VisualSchemaEditor.jsx";
 
 // The editor uses a manual "Validate" button rather than debounced on-type validation.
@@ -134,6 +135,14 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
       onValidatedReport?.(null);
       onValidatedContent?.(null);
     }
+  }
+
+  // Asking for the DDL of an invalid schema ends where validating it would.
+  function handleInvalid(problems) {
+    setErrors(problems);
+    setStatus("error");
+    onValidatedReport?.(null);
+    onValidatedContent?.(null);
   }
 
   // Applying a quick-fix is a scoped text transform followed by an automatic re-validation —
@@ -301,6 +310,8 @@ export default function SchemaEditor({ onValidatedReport, onValidatedContent }) 
           />
         </div>
       )}
+
+      <DdlDownload content={content} onInvalid={handleInvalid} />
 
       <ResultPanel
         status={status}

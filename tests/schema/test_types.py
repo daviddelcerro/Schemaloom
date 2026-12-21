@@ -231,3 +231,12 @@ def test_column_order_matches_generated_row_keys() -> None:
     data = StructuralGenerator(schema, seed=7).generate_all()
     for entity, rows in data.items():
         assert list(rows[0].keys()) == list(types[entity].keys())
+
+
+def test_whole_and_decimal_choices_together_are_decimal(caplog) -> None:
+    rule = {"generation_type": "rule", "rule": "categorical", "choices": [1, 2.5]}
+    schema = _schema({"size": {**rule, "weights": [0.5, 0.5]}})
+    with _capture_warnings(caplog):
+        cols = derive_types(schema)
+    assert cols["e"]["size"].logical is LogicalType.FLOAT
+    assert caplog.records == []

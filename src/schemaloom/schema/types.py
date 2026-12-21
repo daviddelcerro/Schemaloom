@@ -136,6 +136,11 @@ _FAKER_PROVIDER_TYPES: dict[str, LogicalType] = {
 }
 
 
+def is_typed_provider(provider: str) -> bool:
+    """Return whether a Faker provider has a known type, rather than falling back to text."""
+    return provider in _FAKER_PROVIDER_TYPES
+
+
 def _element_logical(value: object) -> LogicalType:
     """Return the logical type of a categorical choice (``bool`` before ``int``)."""
     if isinstance(value, bool):
@@ -150,10 +155,14 @@ def _element_logical(value: object) -> LogicalType:
 def _categorical_type(field: CategoricalRule, entity: str, column: str) -> ColumnType:
     """Type a categorical: shared scalar for homogeneous choices (classes if all-string).
 
+    Whole and decimal numbers together are decimal: ``[1, 2.5]`` is a list of numbers.
+
     Heterogeneous choices (e.g. ``[1, "two", true]``) are almost always a schema error, so
     the column resolves to ``STRING`` with a warning rather than guessing a scalar type.
     """
     kinds = {_element_logical(choice) for choice in field.choices}
+    if kinds == {LogicalType.INT, LogicalType.FLOAT}:
+        return ColumnType(LogicalType.FLOAT)
     if len(kinds) == 1:
         logical = next(iter(kinds))
         if logical is LogicalType.STRING:

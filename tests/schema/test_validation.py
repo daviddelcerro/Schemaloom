@@ -286,3 +286,82 @@ def test_condition_may_name_a_non_categorical_field() -> None:
     schema = load_schema_from_dict(data)
 
     assert schema.entities["email_message"].fields["receipt"].when.values == [1, 2]
+
+
+def test_a_field_may_not_take_the_name_of_a_relation() -> None:
+    """They are keys of the same row, so the field would replace the foreign key."""
+    data = _base()
+    data["entities"]["email_message"]["fields"]["sender"] = {
+        "generation_type": "faker",
+        "provider": "city",
+    }
+    _expect_error(data, "'email_message'", "'sender' is both a relation and a field")
+
+
+def test_entities_may_not_differ_only_in_case() -> None:
+    data = _base()
+    data["entities"]["Person"] = copy.deepcopy(data["entities"]["person"])
+    _expect_error(data, "Entities 'person' and 'Person' differ only in upper and lower case")
+
+
+def test_columns_may_not_differ_only_in_case() -> None:
+    """Relations count too: they are columns of the same table."""
+    data = _base()
+    field = {"generation_type": "faker", "provider": "name"}
+    data["entities"]["person"]["fields"]["Full_Name"] = field
+    data["entities"]["email_message"]["fields"]["Sender"] = field
+    _expect_error(data, "'full_name' and 'Full_Name'", "'sender' and 'Sender'")
+
+
+def test_the_first_field_may_not_have_a_condition() -> None:
+    data = _with_status_and_condition({"field": "status", "in": ["sent"]})
+    fields = data["entities"]["email_message"]["fields"]
+    data["entities"]["email_message"]["fields"] = {"receipt": fields.pop("receipt"), **fields}
+    _expect_error(data, "'receipt'", "identifies the row", "'when'")
+
+
+def test_unknown_faker_provider_is_an_error() -> None:
+    data = _base()
+    data["entities"]["person"]["fields"]["car"] = {
+        "generation_type": "faker",
+        "provider": "car_provider",
+    }
+    _expect_error(data, "'person'", "'car'", "unknown Faker provider 'car_provider'")
+
+
+def test_unknown_locale_is_reported_once_for_the_schema() -> None:
+    data = _base()
+    data["locale"] = "xx_XX"
+    text = _expect_error(data, "Schema locale: unknown Faker locale 'xx_XX'")
+    assert len(text.splitlines()) == 1
+
+
+def test_unknown_locale_of_a_field_is_an_error() -> None:
+    data = _base()
+    data["entities"]["person"]["fields"]["full_name"]["locale"] = "xx_XX"
+    _expect_error(data, "'person'", "'full_name'", "unknown Faker locale 'xx_XX'")
+
+
+@pytest.mark.parametrize("key", ["start", "end"])
+def test_a_date_with_a_time_zone_is_an_error(key: str) -> None:
+    window = {"start": "2024-01-01T00:00:00", "end": "2024-12-31T00:00:00"}
+    data = _base()
+    data["entities"]["person"]["fields"]["joined"] = {
+        "generation_type": "rule",
+        "rule": "datetime_distribution",
+        **window,
+        key: f"{window[key]}+02:00",
+    }
+    _expect_error(data, "'joined'", f"'{key}'", "no time zone", f"write {window[key]}")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_nan_and_infinity_are_errors(value: float) -> None:
+    data = _base()
+    data["entities"]["person"]["fields"]["score"] = {
+        "generation_type": "rule",
+        "rule": "normal",
+        "mean": value,
+        "std": 1.0,
+    }
+    _expect_error(data, "'score'", "'mean'", "finite")

@@ -40,7 +40,7 @@ The core install is light. Extras add what not everyone needs:
 | `embeddings` | Semantic de-duplication and diversity metrics (`sentence-transformers`, which brings in PyTorch). Recommended for any schema with `llm` fields. |
 | `parquet` | Parquet export. |
 | `hf` | Hugging Face Datasets export and Hub upload. |
-| `sql` | Writing to Postgres (driver included) or to another database through SQLAlchemy. SQLite files need no extra. |
+| `sql` | Writing to Postgres (driver included) or to another database through SQLAlchemy, and `schemaloom ddl --dialect postgresql`. SQLite needs no extra. |
 | `dev` | Everything above plus the test, lint and build tools. |
 
 ```bash
@@ -55,9 +55,9 @@ embedding model.
 
 ## Quickstart
 
-The CLI has three commands: `init` (draft a schema from a description), `validate` (load and
-check a schema) and `generate` (run the pipeline and write the dataset). The `examples/` files
-used below come with the source, not with the installed package; any schema of your own works the
+The CLI has four commands: `init` (draft a schema from a description), `validate` (load and
+check a schema), `ddl` (print the SQL tables of a schema) and `generate` (run the pipeline and write
+the dataset). The `examples/` files used below come with the source, not with the installed package; any schema of your own works the
 same.
 
 ### Draft a schema
@@ -95,6 +95,74 @@ Field generation order (per entity):
   email_message: message_id -> sent_at -> subject -> body
 ```
 
+### Get the SQL tables
+
+`schemaloom ddl` prints the `CREATE TABLE` statements of a schema, the same tables that
+[`--format sql`](#sql-databases) creates. It generates no data and calls no provider. For this
+schema:
+
+```yaml
+name: helpdesk
+entities:
+  customers:
+    count: 20
+    fields:
+      customer_id: {generation_type: faker, provider: uuid4}
+      name: {generation_type: faker, provider: name}
+  tickets:
+    count: 50
+    relations:
+      customer: {entity: customers}
+    fields:
+      ticket_id: {generation_type: faker, provider: uuid4}
+      opened_at:
+        generation_type: rule
+        rule: datetime_distribution
+        start: 2025-01-01T00:00:00
+        end: 2025-12-31T23:59:59
+      priority:
+        generation_type: rule
+        rule: uniform
+        low: 1
+        high: 5
+        dtype: int
+      status:
+        generation_type: rule
+        rule: categorical
+        choices: [open, closed]
+        weights: [0.4, 0.6]
+      resolution:
+        generation_type: llm
+        prompt: "Write how a priority {priority} ticket was resolved."
+        context: [priority]
+        when: {field: status, in: [closed]}
+```
+
+`schemaloom ddl helpdesk.yaml` prints:
+
+```sql
+CREATE TABLE "customers" (
+    "customer_id" TEXT NOT NULL,
+    "name" TEXT NOT NULL,
+    PRIMARY KEY ("customer_id")
+);
+
+CREATE TABLE "tickets" (
+    "customer" TEXT NOT NULL,
+    "ticket_id" TEXT NOT NULL,
+    "opened_at" DATETIME NOT NULL,
+    "priority" BIGINT NOT NULL,
+    "status" TEXT NOT NULL,
+    "resolution" TEXT,
+    PRIMARY KEY ("ticket_id"),
+    FOREIGN KEY ("customer") REFERENCES "customers" ("customer_id")
+);
+```
+
+`--output tables.sql` writes it to a file instead. `--dialect postgresql` needs the `sql` extra;
+SQLite, the default, needs nothing. A run creates its own tables, so do not create them beforehand in
+the database it will write to.
+
 ### Generate a dataset
 
 `examples/schemas/people.yaml` is purely structural (Faker + statistical rules, no
@@ -114,8 +182,11 @@ repeatable), `--format` (`jsonl`, `csv`, `json`, `parquet`, `hf`, `sql`), `--tar
 output. The command exits non-zero only
 if an entity delivered zero usable rows.
 
-`parquet` and `hf` are optional extras (`pip install "schemaloom[parquet]"` / `[hf]`). `sql`
-writes a SQLite `dataset.db` in the output directory, or the file that `--target
+`parquet` and `hf` are optional extras (`pip install "schemaloom[parquet]"` / `[hf]`).
+
+#### SQL databases
+
+`--format sql` writes a SQLite `dataset.db` in the output directory, or the file that `--target
 sqlite:///path.db` names, with nothing to install. Any other database needs the `sql` extra,
 which includes the Postgres driver:
 
@@ -123,6 +194,27 @@ which includes the Postgres driver:
 pip install "schemaloom[sql]"
 schemaloom generate examples/schemas/people.yaml --format sql --target postgresql+psycopg://user@host/db
 ```
+
+Each entity is a table, created with its constraints:
+
+- **Primary key**: the entity's first field, so its values must be unique. `uuid4` is the usual choice.
+- **Foreign keys**: one per relation, pointing at the primary key of the target.
+- **`NOT NULL`**: the keys, and every column the schema guarantees a value for. A column may be empty
+  if it is an `llm` field with `when`, a Faker field whose provider has no known type (a warning names
+  it), a registered derivation, or a formula that names `None` or reads a field that may be empty.
+- **Types**: text, whole number, decimal, boolean, and date with time (without a time zone).
+
+Every row is checked before it is inserted. A row that breaks a constraint stops the run with an
+error naming the table, column, row and value; the batches already written stay.
+
+Existing tables are never altered:
+
+- The default `dataset.db` belongs to the run, so running again in the same directory replaces it, as
+  with the other formats.
+- A database named with `--target`, SQLite files included, must not have any of the schema's tables.
+  If it does, the run stops before generating anything. Its other tables are left alone.
+
+#### Schemas with text
 
 Schemas with `llm` fields (e.g. `examples/schemas/emails.yaml`) call an LLM for their
 free-text fields, so `generate` needs a provider.
@@ -201,10 +293,16 @@ draft = asyncio.run(schemaloom.draft_schema("A library's books and loans", confi
 print(draft.schema)  # YAML text, also when draft.valid is False; see draft.errors
 ```
 
+`schema_ddl` returns the SQL tables of a schema as text:
+
+```python
+print(schemaloom.schema_ddl(schemaloom.load_schema("examples/schemas/emails.yaml"), "sqlite"))
+```
+
 The public surface is what `schemaloom` exports: `generate_dataset`, `GenerationSummary`,
 `DiscardRecord`, `RunConfig`, `RunManager`, `RunStatus`, `LLMGenerationConfig`,
 `load_schema`, `load_schema_from_dict`, `Schema`, `SchemaValidationError`,
-`list_templates`, `draft_schema`, `SchemaInitConfig`, `SchemaDraftResult`.
+`list_templates`, `schema_ddl`, `draft_schema`, `SchemaInitConfig`, `SchemaDraftResult`.
 
 ## REST API
 
@@ -217,6 +315,8 @@ uvicorn schemaloom.interfaces.api:app --reload
 Endpoints:
 
 - `POST /validate` — validate an inline schema; returns counts, generation order, and structured errors.
+- `POST /schema/ddl` — the `CREATE TABLE` statements of an inline schema, for the `dialect` given
+  (`sqlite` or `postgresql`).
 - `GET /schema/dsl` — the DSL catalog, introspected from the field models themselves: every
   field type with its keys, types, requiredness and descriptions.
 - `GET /schema/templates` — the built-in templates (`name`, `description`, YAML `content`).
@@ -252,7 +352,7 @@ npm run dev
 
 The UI (default <http://localhost:5173>) covers the whole flow: start from a built-in
 template or draft a schema from a description, edit it with live validation and a
-dependency-graph visualization, configure and launch a run, watch per-entity progress
+dependency-graph visualization, download its SQL tables, configure and launch a run, watch per-entity progress
 with accept/discard counts, review the generated rows, and download the result.
 
 ## Schema reference
@@ -285,7 +385,11 @@ entities:
 ```
 
 **The first declared field is the entity's identifier.** Relations point at it, so field
-order is not cosmetic — put the id first.
+order is not cosmetic — put the id first. Its values must be unique when another entity points at it,
+and always for SQL output, where it is the primary key. It cannot have a `when`.
+
+A field cannot have the name of a relation, and two entities, or two columns of one entity, cannot
+differ only in upper and lower case: databases and file systems would mix them up.
 
 `relations` maps a relation name to a target `entity`. The optional `constraint` supports
 one form, `"!= <other relation>"`, so a reviewer is never the customer. Relations must form
@@ -302,8 +406,9 @@ full_name: {generation_type: faker, provider: name}
 city:      {generation_type: faker, provider: city, locale: es_ES}
 ```
 
-`provider` is any Faker provider name. `locale` overrides the schema-wide one for this
-field only.
+`provider` is any Faker provider that needs no arguments. `locale` overrides the schema-wide one
+for this field only. A provider or locale that Faker does not have is an error when the schema
+loads.
 
 #### `rule`
 
@@ -328,9 +433,10 @@ email:    {generation_type: rule, rule: derived, from: [full_name]}
   decimal-places option, so for a value that should read as whole numbers, choose the
   unit that makes it so.
 - `categorical` needs `weights` the same length as `choices`, non-negative and summing
-  to 1.0.
-- `datetime_distribution` needs `start` before `end`. `weekday_bias` is exactly seven
-  non-negative values (Monday first); `hours_peak` are hours in 0–23.
+  to 1.0. Whole and decimal numbers together are exported as decimal.
+- `datetime_distribution` needs `start` before `end`, both without a time zone (no `Z` or
+  `+02:00`). `weekday_bias` is exactly seven non-negative values (Monday first); `hours_peak` are
+  hours in 0–23.
 - `derived` computes the value from other fields of the same row, with a `formula`.
 
 ##### Derived fields

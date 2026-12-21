@@ -15,7 +15,7 @@ dependency-cycle detection) happens at load time. The generators consume the
 validated models; they never re-validate the DSL.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional, Union
 
@@ -31,14 +31,18 @@ from pydantic import (
 )
 
 from .formula import Formula, FormulaTypeError, coerce
+from .providers import locale_error, provider_error
 
 _APPROX_WEIGHT_SUM_TOLERANCE = 1e-6
 
 
 class _Base(BaseModel):
-    """Base model: forbid unknown keys and accept field names or aliases."""
+    """Base model: forbid unknown keys, accept field names or aliases, and reject NaN and infinity.
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    YAML can write those two (``.nan``, ``.inf``), and no distribution can be drawn from them.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, allow_inf_nan=False)
 
 
 # ---------------------------------------------------------------------------
@@ -267,10 +271,23 @@ class DatetimeRule(_RuleBase):
     """A timestamp drawn from a bounded window with optional shape hints."""
 
     rule: Literal["datetime_distribution"]
-    start: datetime
-    end: datetime
+    start: datetime = Field(
+        description="First instant, without a time zone (e.g. ``2024-01-01T00:00:00``)."
+    )
+    end: datetime = Field(description="Last instant, without a time zone. Must be after ``start``.")
     weekday_bias: Optional[list[float]] = None
     hours_peak: Optional[list[int]] = None
+
+    @field_validator("start", "end")
+    @classmethod
+    def _no_time_zone(cls, value: datetime) -> datetime:
+        # Dropping the offset would move the instant without saying so.
+        if value.tzinfo is not None:
+            raise ValueError(
+                "generated dates have no time zone, so remove it: write "
+                f"{value.replace(tzinfo=None).isoformat()}"
+            )
+        return value
 
     @model_validator(mode="after")
     def _check(self) -> "DatetimeRule":
@@ -350,6 +367,14 @@ class DerivedRule(_RuleBase):
         self.from_fields = list(self._parsed.fields)
         self.dtype = self.dtype or "string"
         return self
+
+    @property
+    def may_compute_none(self) -> bool:
+        """Whether the value can be ``None`` even if every input has one.
+
+        A registered derivation is arbitrary Python, so it always can.
+        """
+        return self._parsed is None or self._parsed.mentions_none
 
     def compute(self, row: Mapping[str, Any]) -> Any:
         """Compute the field's ``formula`` for one row and check it against ``dtype``.
@@ -581,6 +606,64 @@ def _toposort(deps: dict[str, set[str]]) -> list[str]:
     return order
 
 
+def _same_but_for_case(names: Iterable[str]) -> list[tuple[str, str]]:
+    """Return the pairs of names that only differ in upper and lower case."""
+    seen: dict[str, str] = {}
+    return [
+        (first, name) for name in names if (first := seen.setdefault(name.lower(), name)) != name
+    ]
+
+
+def _name_errors(entities: Mapping[str, EntityDef]) -> list[str]:
+    """Report names that would share a table, a file or a column, and unusable identifiers.
+
+    Relations and fields are keys of the same row. Names differing only in case are one table
+    or column in SQLite, and one file on Windows and macOS.
+    """
+    errors = [
+        f"Entities {first!r} and {name!r} differ only in upper and lower case; rename one"
+        for first, name in _same_but_for_case(entities)
+    ]
+    for ename, entity in entities.items():
+        for name in entity.relations:
+            if name in entity.fields:
+                errors.append(
+                    f"Entity {ename!r}: {name!r} is both a relation and a field, so the field "
+                    "would replace the foreign key; rename one"
+                )
+        errors.extend(
+            f"Entity {ename!r}: {first!r} and {name!r} differ only in upper and lower case; "
+            "rename one"
+            for first, name in _same_but_for_case([*entity.relations, *entity.fields])
+        )
+        id_name, id_field = next(iter(entity.fields.items()))
+        if isinstance(id_field, LLMField) and id_field.when is not None:
+            errors.append(
+                f"Entity {ename!r}, field {id_name!r}: the first field identifies the row, so it "
+                "cannot have a 'when' that leaves it empty"
+            )
+    return errors
+
+
+def _faker_errors(schema: "Schema") -> list[str]:
+    """Report the locales and Faker providers that the installed Faker does not have."""
+    errors = []
+    default_ok = True
+    if schema.locale and (problem := locale_error(schema.locale)):
+        default_ok = False
+        errors.append(f"Schema locale: {problem}")
+    for ename, entity in schema.entities.items():
+        for fname, field in entity.fields.items():
+            if not isinstance(field, FakerField):
+                continue
+            problem = locale_error(field.locale) if field.locale else None
+            if problem is None and (field.locale or default_ok):
+                problem = provider_error(field.provider, field.locale or schema.locale or None)
+            if problem:
+                errors.append(f"Entity {ename!r}, field {fname!r}: {problem}")
+    return errors
+
+
 class Schema(_Base):
     """A validated synthetic-dataset schema.
 
@@ -613,6 +696,8 @@ class Schema(_Base):
     def _validate_references_and_cycles(self) -> "Schema":
         errors: list[str] = []
         entity_names = set(self.entities)
+        errors.extend(_name_errors(self.entities))
+        errors.extend(_faker_errors(self))
 
         for ename, entity in self.entities.items():
             rel_names = set(entity.relations)

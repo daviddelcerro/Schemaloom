@@ -1,8 +1,8 @@
 """SQLite exporter: one table per entity in a database file, with the standard library only.
 
 It handles ``--format sql`` unless the target is another database, which
-:mod:`schemaloom.exporters.sql` serves. Both declare the same column types, derived from the
-schema, and dates are stored the way SQLAlchemy reads them back.
+:mod:`schemaloom.exporters.sql` serves. Both create the same tables, with their keys and
+``NOT NULL`` columns, and dates are stored the way SQLAlchemy reads them back.
 
 Each batch is one committed ``INSERT``, so committed batches survive a failed run; the run
 summary is what says whether the dataset is complete.
@@ -12,21 +12,18 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
-from datetime import date, datetime
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Union
 from urllib.parse import unquote
 
-from ..schema.types import ColumnType, LogicalType
+from ..schema.tables import TableSpec
+from ..schema.types import LogicalType
+from ._integrity import IntegrityChecker, existing_tables_error
+from ._serialization import to_text
 from .base import Exporter
-
-_SQLITE_TYPES = {
-    LogicalType.STRING: "TEXT",
-    LogicalType.INT: "BIGINT",
-    LogicalType.FLOAT: "FLOAT",
-    LogicalType.BOOL: "BOOLEAN",
-    LogicalType.DATETIME: "DATETIME",
-}
+from .ddl import quote_identifier, sqlite_create_table
 
 _DEFAULT_DB_FILENAME = "dataset.db"
 _URL_PREFIX = "sqlite:///"
@@ -53,7 +50,7 @@ class SQLiteExporter(Exporter):
     def __init__(
         self,
         output_dir: Union[str, Path],
-        types: dict[str, dict[str, ColumnType]],
+        tables: Sequence[TableSpec],
         *,
         path: Optional[Path] = None,
     ) -> None:
@@ -61,30 +58,56 @@ class SQLiteExporter(Exporter):
 
         Args:
             output_dir: Directory for the default database file.
-            types: Schema-derived ``{entity: {column: ColumnType}}`` map; fixes each
-                table's columns and must match the row keys.
-            path: Database file to write to; defaults to ``dataset.db`` in ``output_dir``.
+            tables: The schema's tables, each after the ones it points at.
+            path: Database file to write to, which may hold other tables but none of these.
+                Defaults to ``dataset.db`` in ``output_dir``, which is the run's own output and
+                is replaced if it exists, like the files of the other formats.
         """
         self.path = path if path is not None else Path(output_dir) / _DEFAULT_DB_FILENAME
-        self._types = types
+        self._replace = path is None
+        self._tables = {table.name: table for table in tables}
+        self._checker = IntegrityChecker(self._tables)
         self._connection: Optional[sqlite3.Connection] = None
-        self._inserts: dict[str, str] = {}
+
+    def __enter__(self) -> "SQLiteExporter":
+        """Check a database the user named before the run spends anything on it.
+
+        Raises:
+            ValueError: If it already has one of the tables.
+        """
+        if not self._replace and self.path.exists():
+            with closing(sqlite3.connect(self.path)) as connection:
+                present = {
+                    name.lower() for (name,) in connection.execute("SELECT name FROM sqlite_master")
+                }
+            existing = [name for name in self._tables if name.lower() in present]
+            if existing:
+                raise existing_tables_error(existing)
+        return self
 
     def write(self, entity: str, rows: Sequence[dict[str, Any]]) -> None:
-        """Append ``rows`` to ``entity``'s table, creating the table on first use."""
+        """Append ``rows`` to ``entity``'s table, creating every table on the first write.
+
+        Raises:
+            IntegrityViolationError: If a row breaks a constraint; none of the batch is written.
+        """
         if not rows:
             return
+        self._checker.check(entity, rows)
         if self._connection is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._connection = sqlite3.connect(self.path)
-        if entity not in self._inserts:
-            self._create_table(self._connection, entity)
-        columns = self._types[entity]
-        with self._connection:  # commits, or rolls the batch back on an error
-            self._connection.executemany(
-                self._inserts[entity],
-                [tuple(_to_sqlite(row[name]) for name in columns) for row in rows],
-            )
+            self._connection = self._create_database()
+        columns = self._tables[entity].columns
+        names = ", ".join(quote_identifier(column.name) for column in columns)
+        marks = ", ".join("?" for _ in columns)
+        try:
+            with self._connection:  # commits, or rolls the batch back on an error
+                self._connection.executemany(
+                    f"INSERT INTO {quote_identifier(entity)} ({names}) VALUES ({marks})",
+                    [tuple(_to_sqlite(row[c.name], c.logical) for c in columns) for row in rows],
+                )
+        except sqlite3.IntegrityError as exc:
+            raise self._checker.rejected_by_database(entity, rows, exc) from exc
+        self._checker.accept(entity, rows)
 
     def close(self) -> None:
         """Close the database file. Safe to call more than once."""
@@ -92,33 +115,30 @@ class SQLiteExporter(Exporter):
             self._connection.close()
             self._connection = None
 
-    def _create_table(self, connection: sqlite3.Connection, entity: str) -> None:
-        """Create the entity's table if needed and prepare its ``INSERT``."""
-        columns = self._types.get(entity)
-        if columns is None:
-            raise ValueError(f"no column types for entity {entity!r}")
-        table = _quote(entity)
-        declared = ", ".join(
-            f"{_quote(name)} {_SQLITE_TYPES[column.logical]}" for name, column in columns.items()
-        )
-        connection.execute(f"CREATE TABLE IF NOT EXISTS {table} ({declared})")
-        names = ", ".join(_quote(name) for name in columns)
-        marks = ", ".join("?" for _ in columns)
-        self._inserts[entity] = f"INSERT INTO {table} ({names}) VALUES ({marks})"
+    def _create_database(self) -> sqlite3.Connection:
+        """Open the file and create every table, or leave the file without any of them."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self._replace:
+            self.path.unlink(missing_ok=True)
+        connection = sqlite3.connect(self.path)
+        try:
+            # Off by default on every new connection, and ignored inside a transaction.
+            connection.execute("PRAGMA foreign_keys=ON")
+            with connection:
+                connection.execute("BEGIN")
+                for table in self._tables.values():
+                    connection.execute(sqlite_create_table(table))
+        except BaseException:
+            connection.close()
+            raise
+        return connection
 
 
-def _quote(identifier: str) -> str:
-    """Quote a table or column name, which comes from the schema and may hold anything."""
-    return '"' + identifier.replace('"', '""') + '"'
-
-
-def _to_sqlite(value: Any) -> Any:
-    """Return ``value`` as something SQLite stores: dates as text, other objects via ``str``."""
-    if value is None or isinstance(value, (str, int, float, bytes)):
-        return value
+def _to_sqlite(value: Any, logical: LogicalType) -> Any:
+    """Return ``value`` as something SQLite stores in a column of type ``logical``."""
+    if logical is LogicalType.STRING:
+        return to_text(value)
     if isinstance(value, datetime):
         # Microseconds are always written: it is the only form SQLAlchemy parses back.
         return value.replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
-    if isinstance(value, date):
-        return value.isoformat()
-    return str(value)
+    return value

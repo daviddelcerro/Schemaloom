@@ -11,7 +11,8 @@ or list item is skipped because any word is capitalised there ("Best regards", "
 word that the row's own data already carries is not an invention, so callers pass those
 values to be left out. Calendar names ("Friday", "March") are skipped for the same reason as
 numbers: every text about dates has them. The check reads Latin-script text; in another
-script it finds nothing, which is a missed report and never a wrong one.
+script it finds nothing. German capitalises every noun, so there a capital says nothing about
+names, and German text is skipped. Both are missed reports, never wrong ones.
 """
 
 from __future__ import annotations
@@ -55,6 +56,13 @@ _CALENDAR = frozenset(
         "December",
     )
 )
+# Frequent German words that are rare in the other languages with Latin script, so not "die",
+# "in" or "der". They are about a fifth of ordinary German prose.
+_GERMAN = frozenset(
+    "auf bei bitte das dem ein eine einen für haben ich im ist mit nach nicht oder sich sie sind "
+    "und uns unser unsere von werden wir wird wurde zu zum zur".split()
+)
+_GERMAN_RATIO = 0.08
 # Names reported or avoided per batch: a handful says what is wrong, a page of them hides it.
 _MAX_NAMES = 5
 
@@ -79,8 +87,10 @@ def proper_names(text: str) -> set[str]:
         text: One generated value.
 
     Returns:
-        The distinct words, as written. Calendar names are left out.
+        The distinct words, as written. Calendar names are left out, and German text has none.
     """
+    if _is_german(text):
+        return set()
     names: set[str] = set()
     for line in text.splitlines():
         if _is_title_case(line):
@@ -98,6 +108,12 @@ def proper_names(text: str) -> set[str]:
                 continue
             names.add(word)
     return names
+
+
+def _is_german(text: str) -> bool:
+    """Is the text written in German, where every noun is capitalised?"""
+    words = _WORD.findall(text.lower())
+    return sum(word in _GERMAN for word in words) > _GERMAN_RATIO * len(words)
 
 
 def _is_title_case(line: str) -> bool:

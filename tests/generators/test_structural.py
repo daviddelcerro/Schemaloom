@@ -11,9 +11,10 @@ import pytest
 from schemaloom.generators import structural
 from schemaloom.generators.structural import (
     StructuralGenerator,
+    EmptyValueError,
+    InvalidIdentifierError,
     NoParentRowsError,
     UnknownDerivationError,
-    UnknownProviderError,
     UnsatisfiableConstraintError,
     register_derivation,
 )
@@ -433,6 +434,71 @@ def test_an_inequality_with_one_kept_parent_says_how_many_were_kept():
         _keep(_relational_schema(person_count=10), kept=1)
 
 
+def _with_person_id(field: dict) -> dict:
+    schema = _relational_schema(person_count=5, message_count=5)
+    schema["entities"]["person"]["fields"]["person_id"] = field
+    return schema
+
+
+_TWO_VALUES = {
+    "generation_type": "rule",
+    "rule": "categorical",
+    "choices": ["a", "b"],
+    "weights": [0.5, 0.5],
+}
+
+
+def test_an_identifier_that_repeats_stops_the_run():
+    three = {"generation_type": "rule", "rule": "uniform", "low": 1, "high": 3, "dtype": "int"}
+    with pytest.raises(InvalidIdentifierError, match=r"'person'.*'person_id'.*repeats the value"):
+        _gen(_with_person_id(three)).generate_all()
+
+
+def test_an_identifier_with_too_few_values_fails_at_construction():
+    with pytest.raises(InvalidIdentifierError, match=r"2 possible value\(s\) for 5 rows"):
+        _gen(_with_person_id(_TWO_VALUES))
+
+
+def test_an_identifier_that_is_empty_stops_the_run():
+    empty = {"generation_type": "faker", "provider": "pyobject"}
+    with pytest.raises(EmptyValueError, match="gave no value in 10 attempts"):
+        _gen(_with_person_id(empty)).generate_all()
+
+
+def test_a_derived_identifier_that_is_empty_stops_the_run():
+    register_derivation("person_id", lambda row, fields, fake: None)
+    empty = {"generation_type": "rule", "rule": "derived", "from": ["full_name"]}
+    with pytest.raises(InvalidIdentifierError, match="row 1 is empty"):
+        _gen(_with_person_id(empty)).generate_all()
+
+
+def test_a_typed_faker_field_is_drawn_again_when_it_comes_out_empty(monkeypatch):
+    values = iter([None, None, "Lyon", "Turin"])
+    monkeypatch.setattr("faker.providers.address.Provider.city", lambda self: next(values))
+    city = {"city": {"generation_type": "faker", "provider": "city"}}
+    rows = _gen(_person_schema(count=2, extra_fields=city)).generate_all()["person"]
+    assert [row["city"] for row in rows] == ["Lyon", "Turin"]
+
+
+def test_a_typed_faker_field_that_stays_empty_stops_the_run(monkeypatch):
+    monkeypatch.setattr("faker.providers.address.Provider.city", lambda self: None)
+    city = {"city": {"generation_type": "faker", "provider": "city"}}
+    with pytest.raises(EmptyValueError, match=r"'person'.*'city'.*10 attempts"):
+        _gen(_person_schema(extra_fields=city)).generate_all()
+
+
+def test_an_untyped_faker_field_may_be_empty():
+    maybe = {"maybe": {"generation_type": "faker", "provider": "pyobject"}}
+    rows = _gen(_person_schema(extra_fields=maybe)).generate_all()["person"]
+    assert all(row["maybe"] is None for row in rows)
+
+
+def test_a_first_field_nothing_points_at_may_repeat():
+    schema = _with_person_id(_TWO_VALUES)
+    del schema["entities"]["message"]
+    assert len(_gen(schema).generate_all()["person"]) == 5
+
+
 # ---------------------------------------------------------------------------
 # LLM fields and row shape
 # ---------------------------------------------------------------------------
@@ -477,14 +543,6 @@ def test_batch_size_must_be_positive():
 # ---------------------------------------------------------------------------
 # Fail-fast construction
 # ---------------------------------------------------------------------------
-
-
-def test_unknown_faker_provider_fails_at_construction():
-    schema = _person_schema(
-        extra_fields={"weird": {"generation_type": "faker", "provider": "definitely_not_real"}}
-    )
-    with pytest.raises(UnknownProviderError):
-        _gen(schema)
 
 
 def test_unknown_derivation_fails_at_construction():
@@ -553,13 +611,6 @@ def test_field_locale_overrides_the_schema_locale():
         }
     }
     assert french != [r["full_name"] for r in _gen(schema_wide).generate_all()["person"]]
-
-
-def test_unknown_schema_locale_fails_at_construction():
-    schema = _person_schema()
-    schema["locale"] = "not_a_locale"
-    with pytest.raises(UnknownProviderError, match="not_a_locale"):
-        _gen(schema)
 
 
 def test_locale_aware_faker_is_deterministic():

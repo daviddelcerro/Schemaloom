@@ -98,6 +98,7 @@ class Formula:
 
     Attributes:
         fields: The field names it reads, in order of appearance and without repeats.
+        mentions_none: Whether ``None`` is written in it, so that it may be its result.
     """
 
     def __init__(self, text: str) -> None:
@@ -120,6 +121,9 @@ class Formula:
             raise FormulaError(f"formula {text!r} cannot be parsed") from exc
         self.text = text
         self.fields = list(dict.fromkeys(names))
+        self.mentions_none = any(
+            isinstance(node, ast.Constant) and node.value is None for node in ast.walk(self._root)
+        )
 
     def evaluate(self, row: Mapping[str, Any]) -> Any:
         """Compute the formula for one row.

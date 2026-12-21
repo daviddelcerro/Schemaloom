@@ -13,6 +13,7 @@ import {
 // The API client is mocked — these tests never touch a real backend.
 vi.mock("../../api/client.js", () => ({
   validateSchema: vi.fn(),
+  getSchemaDdl: vi.fn(),
   getDslCatalog: vi.fn(),
   getSchemaTemplates: vi.fn(),
   createSchemaInit: vi.fn(),
