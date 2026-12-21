@@ -161,3 +161,24 @@ def test_a_field_without_a_condition_is_untouched() -> None:
     field = LLMField(generation_type="llm", prompt="Plain {issue_id}.", context=["issue_id"])
 
     assert build_prompt(field, {"issue_id": "i-9"}, {}) == "Plain i-9."
+
+
+def test_names_other_rows_invented_are_listed_and_given_names_stay() -> None:
+    field = _llm_field("A note from {sender.full_name}.", ["sender.full_name"])
+    related = {"sender": {"full_name": "Grace Hopper"}}
+
+    prompt = build_prompt(field, {"sender": "p1"}, related, avoid_names=["Priya", "Atlas"])
+
+    assert prompt.startswith("A note from Grace Hopper.")
+    assert "already use these invented names: Priya, Atlas." in prompt
+    assert "Names given above stay as they are." in prompt
+
+
+def test_without_names_to_avoid_the_prompt_is_unchanged() -> None:
+    field = _llm_field("A note from {sender.full_name}.", ["sender.full_name"])
+    related = {"sender": {"full_name": "Grace Hopper"}}
+
+    assert build_prompt(field, {"sender": "p1"}, related) == "A note from Grace Hopper."
+    assert build_prompt(field, {"sender": "p1"}, related, avoid_names=[]) == (
+        "A note from Grace Hopper."
+    )

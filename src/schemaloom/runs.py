@@ -392,6 +392,10 @@ def summary_to_dict(summary: Optional[GenerationSummary]) -> Optional[dict[str, 
                     {"phrase": phrase.phrase, "values": phrase.values}
                     for phrase in metric.repeated_phrases
                 ],
+                "recurring_names": [
+                    {"name": recurring.name, "values": recurring.values}
+                    for recurring in metric.recurring_names
+                ],
             }
             for metric in summary.diversity
         ],

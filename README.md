@@ -11,7 +11,8 @@ clean, diverse, curated dataset.
   Anthropic, and Gemini via configuration.
 - **Curation**: near-duplicate removal, schema-compliance validation,
   context-consistency checks, and diversity metrics — rejected rows are
-  regenerated, never silently dropped.
+  regenerated, never silently dropped. Names the model invents and reuses across rows
+  are reported, and later rows are asked to pick others.
 - **Schema drafting**: describe a dataset in plain language and get a valid schema
   back — the drafter re-prompts itself with its own validation errors until the
   schema loads.
