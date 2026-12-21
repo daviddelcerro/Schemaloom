@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import json
 import time
+import warnings
 from pathlib import Path
 from typing import Any, Callable
 
 import pytest
+from fastapi.openapi.utils import get_openapi
 from fastapi.testclient import TestClient
 
 import schemaloom.interfaces.api as api_module
+from schemaloom import __version__
 from schemaloom.pipeline import EVENT_BATCH_PROGRESS, GenerationSummary, ProgressEvent
 from schemaloom.runs import RunManager
 
@@ -351,3 +354,16 @@ def test_the_operator_configured_remote_endpoint_is_accepted(
         )
 
     assert response.status_code == 201
+
+
+def test_openapi_document_reports_the_package_version() -> None:
+    assert api_module.app.openapi()["info"]["version"] == __version__
+
+
+def test_openapi_document_builds_without_warnings_and_omits_head() -> None:
+    # Built fresh (app.openapi() caches) so a duplicate operation ID would warn again here.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        document = get_openapi(title="t", version="0", routes=api_module.app.routes)
+    download = document["paths"]["/runs/{run_id}/files/{filename}"]
+    assert set(download) == {"get"}
