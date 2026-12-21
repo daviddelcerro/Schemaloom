@@ -185,3 +185,39 @@ def test_ddl_without_the_extra_says_what_to_install(monkeypatch: pytest.MonkeyPa
     assert response.status_code == 422
     assert 'pip install "schemaloom[sql]"' in response.json()["detail"]
     assert unknown.status_code == 422
+
+
+def test_too_few_rows_or_values_are_warnings_because_the_run_can_change_the_counts() -> None:
+    schema = {
+        "name": "s",
+        "entities": {
+            "team": {
+                "count": 1,
+                "fields": {
+                    "code": {
+                        "generation_type": "rule",
+                        "rule": "categorical",
+                        "choices": ["a", "b"],
+                        "weights": [1.0, 0.0],
+                    }
+                },
+            },
+            "match": {
+                "count": 2,
+                "relations": {
+                    "home": {"entity": "team"},
+                    "away": {"entity": "team", "constraint": "!= home"},
+                },
+                "fields": {"match_id": {"generation_type": "faker", "provider": "uuid4"}},
+            },
+        },
+    }
+    with TestClient(api_module.app) as client:
+        [few_rows] = client.post("/validate", json={"schema": schema}).json()["warnings"]
+        schema["entities"]["team"]["count"] = 2
+        [few_values] = client.post("/validate", json={"schema": schema}).json()["warnings"]
+
+    assert (few_rows["entity"], few_rows["field"]) == ("match", "away")
+    assert "only 1 row(s)" in few_rows["message"]
+    assert (few_values["entity"], few_values["field"]) == ("team", "code")
+    assert "1 possible value(s) for 2 rows" in few_values["message"]

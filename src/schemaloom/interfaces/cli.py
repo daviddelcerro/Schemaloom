@@ -27,7 +27,7 @@ import typer
 from ..config import DEFAULT_BATCH_SIZE, RunConfig
 from ..exporters.ddl import schema_ddl
 from ..generators.endpoint import API_BASE_ENV_VARS, DEFAULT_MODEL, DEFAULT_PROVIDER
-from ..generators.structural import missing_derivations
+from ..generators.structural import generation_problems
 from ..pipeline import GenerationSummary, generate_dataset
 from ..schema.loader import SchemaValidationError, load_schema
 from ..schema.models import Schema
@@ -354,9 +354,10 @@ def validate(
 ) -> None:
     """Validate a schema and report its entity and field generation order.
 
-    Warns, without failing, about derived fields that only a Python caller could compute. No generation is run and no provider is contacted. Exits non-zero if the schema
-    cannot be loaded or fails validation, printing the aggregated, human-readable
-    validation errors.
+    Warns, without failing, about what would stop a run: derived fields that only a Python caller
+    could compute, and too few rows or values. No generation is run and no provider is contacted.
+    Exits non-zero if the schema cannot be loaded or fails validation, printing the validation
+    errors.
     """
     try:
         schema = load_schema(schema_path)
@@ -447,9 +448,9 @@ def _report_valid_schema(schema: Schema) -> None:
         order = " -> ".join(schema.field_order(entity_name))
         typer.echo(f"  {entity_name}: {order}")
 
-    for missing in missing_derivations(schema):
+    for problem in generation_problems(schema):
         typer.secho(
-            f"Warning: {missing['entity']}.{missing['field']}: {missing['message']}",
+            f"Warning: {problem['entity']}.{problem['field']}: {problem['message']}",
             fg=typer.colors.YELLOW,
             err=True,
         )

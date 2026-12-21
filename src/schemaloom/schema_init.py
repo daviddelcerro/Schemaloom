@@ -46,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ._events import ProgressEmitter, ProgressEvent, noop_emitter
 from .generators.endpoint import DEFAULT_MODEL, DEFAULT_PROVIDER, validate_api_base
 from .generators.llm import HTTPProvider, LLMProvider
-from .generators.structural import missing_derivations
+from .generators.structural import generation_problems
 from .schema.dsl import dsl_catalog
 from .schema.loader import SchemaValidationError, load_schema_from_dict
 from .schema.templates import list_templates
@@ -249,8 +249,8 @@ def validate_draft(draft: str) -> list[dict[str, Any]]:
         schema = load_schema_from_dict(data)  # the one validation path; never reimplemented here
     except SchemaValidationError as exc:
         return list(exc.errors)
-    # Only a warning elsewhere, but whoever asked for a draft has no Python function to register.
-    return [{**_parse_error(""), **missing} for missing in missing_derivations(schema)]
+    # Only warnings elsewhere, but a draft should run as it is.
+    return [{**_parse_error(""), **problem} for problem in generation_problems(schema)]
 
 
 def _parse_error(message: str) -> dict[str, Any]:

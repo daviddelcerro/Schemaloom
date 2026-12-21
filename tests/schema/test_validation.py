@@ -318,3 +318,50 @@ def test_the_first_field_may_not_have_a_condition() -> None:
     fields = data["entities"]["email_message"]["fields"]
     data["entities"]["email_message"]["fields"] = {"receipt": fields.pop("receipt"), **fields}
     _expect_error(data, "'receipt'", "identifies the row", "'when'")
+
+
+def test_unknown_faker_provider_is_an_error() -> None:
+    data = _base()
+    data["entities"]["person"]["fields"]["car"] = {
+        "generation_type": "faker",
+        "provider": "car_provider",
+    }
+    _expect_error(data, "'person'", "'car'", "unknown Faker provider 'car_provider'")
+
+
+def test_unknown_locale_is_reported_once_for_the_schema() -> None:
+    data = _base()
+    data["locale"] = "xx_XX"
+    text = _expect_error(data, "Schema locale: unknown Faker locale 'xx_XX'")
+    assert len(text.splitlines()) == 1
+
+
+def test_unknown_locale_of_a_field_is_an_error() -> None:
+    data = _base()
+    data["entities"]["person"]["fields"]["full_name"]["locale"] = "xx_XX"
+    _expect_error(data, "'person'", "'full_name'", "unknown Faker locale 'xx_XX'")
+
+
+@pytest.mark.parametrize("key", ["start", "end"])
+def test_a_date_with_a_time_zone_is_an_error(key: str) -> None:
+    window = {"start": "2024-01-01T00:00:00", "end": "2024-12-31T00:00:00"}
+    data = _base()
+    data["entities"]["person"]["fields"]["joined"] = {
+        "generation_type": "rule",
+        "rule": "datetime_distribution",
+        **window,
+        key: f"{window[key]}+02:00",
+    }
+    _expect_error(data, "'joined'", f"'{key}'", "no time zone", f"write {window[key]}")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_nan_and_infinity_are_errors(value: float) -> None:
+    data = _base()
+    data["entities"]["person"]["fields"]["score"] = {
+        "generation_type": "rule",
+        "rule": "normal",
+        "mean": value,
+        "std": 1.0,
+    }
+    _expect_error(data, "'score'", "'mean'", "finite")

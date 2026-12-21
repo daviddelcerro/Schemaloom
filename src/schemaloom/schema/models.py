@@ -31,14 +31,18 @@ from pydantic import (
 )
 
 from .formula import Formula, FormulaTypeError, coerce
+from .providers import locale_error, provider_error
 
 _APPROX_WEIGHT_SUM_TOLERANCE = 1e-6
 
 
 class _Base(BaseModel):
-    """Base model: forbid unknown keys and accept field names or aliases."""
+    """Base model: forbid unknown keys, accept field names or aliases, and reject NaN and infinity.
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    YAML can write those two (``.nan``, ``.inf``), and no distribution can be drawn from them.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, allow_inf_nan=False)
 
 
 # ---------------------------------------------------------------------------
@@ -267,10 +271,23 @@ class DatetimeRule(_RuleBase):
     """A timestamp drawn from a bounded window with optional shape hints."""
 
     rule: Literal["datetime_distribution"]
-    start: datetime
-    end: datetime
+    start: datetime = Field(
+        description="First instant, without a time zone (e.g. ``2024-01-01T00:00:00``)."
+    )
+    end: datetime = Field(description="Last instant, without a time zone. Must be after ``start``.")
     weekday_bias: Optional[list[float]] = None
     hours_peak: Optional[list[int]] = None
+
+    @field_validator("start", "end")
+    @classmethod
+    def _no_time_zone(cls, value: datetime) -> datetime:
+        # Dropping the offset would move the instant without saying so.
+        if value.tzinfo is not None:
+            raise ValueError(
+                "generated dates have no time zone, so remove it: write "
+                f"{value.replace(tzinfo=None).isoformat()}"
+            )
+        return value
 
     @model_validator(mode="after")
     def _check(self) -> "DatetimeRule":
@@ -628,6 +645,25 @@ def _name_errors(entities: Mapping[str, EntityDef]) -> list[str]:
     return errors
 
 
+def _faker_errors(schema: "Schema") -> list[str]:
+    """Report the locales and Faker providers that the installed Faker does not have."""
+    errors = []
+    default_ok = True
+    if schema.locale and (problem := locale_error(schema.locale)):
+        default_ok = False
+        errors.append(f"Schema locale: {problem}")
+    for ename, entity in schema.entities.items():
+        for fname, field in entity.fields.items():
+            if not isinstance(field, FakerField):
+                continue
+            problem = locale_error(field.locale) if field.locale else None
+            if problem is None and (field.locale or default_ok):
+                problem = provider_error(field.provider, field.locale or schema.locale or None)
+            if problem:
+                errors.append(f"Entity {ename!r}, field {fname!r}: {problem}")
+    return errors
+
+
 class Schema(_Base):
     """A validated synthetic-dataset schema.
 
@@ -661,6 +697,7 @@ class Schema(_Base):
         errors: list[str] = []
         entity_names = set(self.entities)
         errors.extend(_name_errors(self.entities))
+        errors.extend(_faker_errors(self))
 
         for ename, entity in self.entities.items():
             rel_names = set(entity.relations)

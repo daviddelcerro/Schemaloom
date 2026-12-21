@@ -24,8 +24,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..exporters.ddl import schema_ddl
 from .. import __version__
+from ..exporters.ddl import schema_ddl
 from ..generators.endpoint import (
     API_BASE_ENV_VARS,
     DEFAULT_MODEL,
@@ -34,7 +34,7 @@ from ..generators.endpoint import (
     resolve_api_base,
     validate_api_base,
 )
-from ..generators.structural import missing_derivations
+from ..generators.structural import generation_problems
 from ..init_runs import InitRunManager, init_run_to_dict
 from ..runs import RunConfig, RunManager, run_to_dict
 from ..schema.dsl import dsl_catalog
@@ -209,7 +209,7 @@ def _schema_to_validation_report(schema: Schema) -> dict[str, Any]:
         "entity_order": entity_order,
         "entities": entities,
         # Valid as a schema, but a run started from here would fail.
-        "warnings": missing_derivations(schema),
+        "warnings": generation_problems(schema),
     }
 
 

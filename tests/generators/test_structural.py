@@ -15,7 +15,6 @@ from schemaloom.generators.structural import (
     InvalidIdentifierError,
     NoParentRowsError,
     UnknownDerivationError,
-    UnknownProviderError,
     UnsatisfiableConstraintError,
     register_derivation,
 )
@@ -450,8 +449,14 @@ _TWO_VALUES = {
 
 
 def test_an_identifier_that_repeats_stops_the_run():
+    three = {"generation_type": "rule", "rule": "uniform", "low": 1, "high": 3, "dtype": "int"}
     with pytest.raises(InvalidIdentifierError, match=r"'person'.*'person_id'.*repeats the value"):
-        _gen(_with_person_id(_TWO_VALUES)).generate_all()
+        _gen(_with_person_id(three)).generate_all()
+
+
+def test_an_identifier_with_too_few_values_fails_at_construction():
+    with pytest.raises(InvalidIdentifierError, match=r"2 possible value\(s\) for 5 rows"):
+        _gen(_with_person_id(_TWO_VALUES))
 
 
 def test_an_identifier_that_is_empty_stops_the_run():
@@ -540,14 +545,6 @@ def test_batch_size_must_be_positive():
 # ---------------------------------------------------------------------------
 
 
-def test_unknown_faker_provider_fails_at_construction():
-    schema = _person_schema(
-        extra_fields={"weird": {"generation_type": "faker", "provider": "definitely_not_real"}}
-    )
-    with pytest.raises(UnknownProviderError):
-        _gen(schema)
-
-
 def test_unknown_derivation_fails_at_construction():
     schema = {
         "name": "x",
@@ -614,13 +611,6 @@ def test_field_locale_overrides_the_schema_locale():
         }
     }
     assert french != [r["full_name"] for r in _gen(schema_wide).generate_all()["person"]]
-
-
-def test_unknown_schema_locale_fails_at_construction():
-    schema = _person_schema()
-    schema["locale"] = "not_a_locale"
-    with pytest.raises(UnknownProviderError, match="not_a_locale"):
-        _gen(schema)
 
 
 def test_locale_aware_faker_is_deterministic():

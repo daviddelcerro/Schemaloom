@@ -406,8 +406,9 @@ full_name: {generation_type: faker, provider: name}
 city:      {generation_type: faker, provider: city, locale: es_ES}
 ```
 
-`provider` is any Faker provider name. `locale` overrides the schema-wide one for this
-field only.
+`provider` is any Faker provider that needs no arguments. `locale` overrides the schema-wide one
+for this field only. A provider or locale that Faker does not have is an error when the schema
+loads.
 
 #### `rule`
 
@@ -432,9 +433,10 @@ email:    {generation_type: rule, rule: derived, from: [full_name]}
   decimal-places option, so for a value that should read as whole numbers, choose the
   unit that makes it so.
 - `categorical` needs `weights` the same length as `choices`, non-negative and summing
-  to 1.0.
-- `datetime_distribution` needs `start` before `end`. `weekday_bias` is exactly seven
-  non-negative values (Monday first); `hours_peak` are hours in 0–23.
+  to 1.0. Whole and decimal numbers together are exported as decimal.
+- `datetime_distribution` needs `start` before `end`, both without a time zone (no `Z` or
+  `+02:00`). `weekday_bias` is exactly seven non-negative values (Monday first); `hours_peak` are
+  hours in 0–23.
 - `derived` computes the value from other fields of the same row, with a `formula`.
 
 ##### Derived fields

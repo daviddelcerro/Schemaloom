@@ -164,6 +164,99 @@ def missing_derivations(schema: Schema) -> list[dict[str, str]]:
     ]
 
 
+def unsatisfiable_constraints(schema: Schema) -> list[dict[str, str]]:
+    """Return the ``!=`` relations whose target has too few rows to give two different ones.
+
+    Args:
+        schema: A validated schema.
+
+    Returns:
+        One ``{"entity", "field", "message"}`` record per relation, named in ``field``.
+    """
+    problems = []
+    for ename, entity in schema.entities.items():
+        for rname, rel in entity.relations.items():
+            if rel.constraint is None or rel.constraint.op != "!=":
+                continue
+            other = rel.constraint.other
+            if entity.relations[other].entity != rel.entity:
+                continue  # differing targets can never be equal: trivially satisfiable
+            count = schema.entities[rel.entity].count
+            if count < 2:
+                problems.append(
+                    {
+                        "entity": ename,
+                        "field": rname,
+                        "message": (
+                            f"it must differ from relation {other!r} (constraint "
+                            f"{rel.constraint.raw!r}), but target entity {rel.entity!r} has only "
+                            f"{count} row(s), so the constraint cannot be satisfied"
+                        ),
+                    }
+                )
+    return problems
+
+
+def _is_referenced(schema: Schema, entity_name: str) -> bool:
+    """Return whether a relation points at the entity."""
+    return any(
+        rel.entity == entity_name
+        for entity in schema.entities.values()
+        for rel in entity.relations.values()
+    )
+
+
+def repeating_identifiers(schema: Schema) -> list[dict[str, str]]:
+    """Return the identifiers that foreign keys point at and that have fewer values than rows.
+
+    Only a categorical has a known number of values; others are checked as they are drawn.
+
+    Args:
+        schema: A validated schema.
+
+    Returns:
+        One ``{"entity", "field", "message"}`` record per identifier.
+    """
+    problems = []
+    for ename, entity in schema.entities.items():
+        fname, field = next(iter(entity.fields.items()))
+        if not isinstance(field, CategoricalRule) or not _is_referenced(schema, ename):
+            continue
+        values = {choice for choice, weight in zip(field.choices, field.weights) if weight > 0}
+        if len(values) < entity.count:
+            problems.append(
+                {
+                    "entity": ename,
+                    "field": fname,
+                    "message": (
+                        f"foreign keys point at this field to identify the row, but it has "
+                        f"{len(values)} possible value(s) for {entity.count} rows. Put a field "
+                        "with unique values first, such as the Faker provider 'uuid4'"
+                    ),
+                }
+            )
+    return problems
+
+
+def generation_problems(schema: Schema) -> list[dict[str, str]]:
+    """Return what would stop a run of this schema, though the schema itself is valid.
+
+    They are not schema errors because the caller can still solve them: by registering a
+    derivation, or by asking for another number of rows.
+
+    Args:
+        schema: A validated schema.
+
+    Returns:
+        One ``{"entity", "field", "message"}`` record per problem.
+    """
+    return [
+        *missing_derivations(schema),
+        *unsatisfiable_constraints(schema),
+        *repeating_identifiers(schema),
+    ]
+
+
 def _slugify_name(value: str) -> str:
     """Return a lowercase, accent-free, dot-joined slug (``"Ana García"`` -> ``"ana.garcia"``)."""
     decomposed = unicodedata.normalize("NFKD", value)
@@ -288,8 +381,8 @@ class StructuralGenerator:
     """Deterministically generates the structural fields of a schema.
 
     Produces rows in ``entity_order`` with ``faker``/``rule`` fields filled and ``llm``
-    fields ``None``. All misconfiguration (unknown providers/derivations, unsatisfiable
-    constraints) is detected in the constructor, never mid-run.
+    fields ``None``. All misconfiguration (unknown derivations, unsatisfiable constraints,
+    identifiers that must repeat) is detected in the constructor, never mid-run.
 
     Attributes:
         schema: The validated schema being generated.
@@ -304,10 +397,10 @@ class StructuralGenerator:
             seed: Overrides ``schema.seed``; a fixed default is used if both are ``None``.
 
         Raises:
-            UnknownProviderError: If a ``faker`` field names an unknown provider.
             UnknownDerivationError: If a ``derived`` field has neither a formula nor a
                 registered derivation.
             UnsatisfiableConstraintError: If a relation ``!=`` constraint can never hold.
+            InvalidIdentifierError: If an identifier has fewer values than rows.
         """
         self.schema = schema
         if seed is not None:
@@ -316,9 +409,9 @@ class StructuralGenerator:
             self.seed = schema.seed
         else:
             self.seed = 0
-        self._validate_providers()
         self._validate_derivations()
         self._validate_constraints()
+        self._validate_identifiers()
 
     # -- construction-time validation ------------------------------------
 
@@ -326,25 +419,6 @@ class StructuralGenerator:
         """Build a Faker for a field, falling back to the schema-wide locale."""
         locale = field.locale or self.schema.locale
         return Faker(locale) if locale else Faker()
-
-    def _validate_providers(self) -> None:
-        """Fail fast if any ``faker`` field names an unknown provider or locale."""
-        for ename, entity in self.schema.entities.items():
-            for fname, field in entity.fields.items():
-                if not isinstance(field, FakerField):
-                    continue
-                try:
-                    fake = self._faker_for(field)
-                except (AttributeError, ValueError, ModuleNotFoundError) as exc:
-                    raise UnknownProviderError(
-                        f"Entity {ename!r}, field {fname!r}: unknown Faker locale "
-                        f"{(field.locale or self.schema.locale)!r} ({exc})"
-                    ) from exc
-                if not callable(getattr(fake, field.provider, None)):
-                    raise UnknownProviderError(
-                        f"Entity {ename!r}, field {fname!r}: unknown Faker provider "
-                        f"{field.provider!r}"
-                    )
 
     def _validate_derivations(self) -> None:
         """Fail fast if any ``derived`` field has neither a formula nor a derivation."""
@@ -355,21 +429,17 @@ class StructuralGenerator:
 
     def _validate_constraints(self) -> None:
         """Fail fast on relation constraints that can never be satisfied."""
-        for ename, entity in self.schema.entities.items():
-            for rname, rel in entity.relations.items():
-                if rel.constraint is None or rel.constraint.op != "!=":
-                    continue
-                other = rel.constraint.other
-                if entity.relations[other].entity != rel.entity:
-                    continue  # differing targets can never be equal: trivially satisfiable
-                if self.schema.entities[rel.entity].count < 2:
-                    raise UnsatisfiableConstraintError(
-                        f"Entity {ename!r}: relation {rname!r} must differ from relation "
-                        f"{other!r} (constraint {rel.constraint.raw!r}), but target entity "
-                        f"{rel.entity!r} has only "
-                        f"{self.schema.entities[rel.entity].count} row(s), so the "
-                        "constraint cannot be satisfied"
-                    )
+        for problem in unsatisfiable_constraints(self.schema):
+            raise UnsatisfiableConstraintError(
+                f"Entity {problem['entity']!r}, relation {problem['field']!r}: {problem['message']}"
+            )
+
+    def _validate_identifiers(self) -> None:
+        """Fail fast on identifiers that must repeat, before any text has been paid for."""
+        for problem in repeating_identifiers(self.schema):
+            raise InvalidIdentifierError(
+                f"Entity {problem['entity']!r}, field {problem['field']!r}: {problem['message']}"
+            )
 
     # -- public generation API -------------------------------------------
 
@@ -456,10 +526,8 @@ class StructuralGenerator:
         id_field = declared_fields[0]
         # Only where a foreign key would be ambiguous: a log that starts with its timestamp is
         # fine. Text does not exist yet, and dedup is what rejects a repeated one.
-        check_id = not isinstance(entity.fields[id_field], LLMField) and any(
-            rel.entity == ename
-            for other in self.schema.entities.values()
-            for rel in other.relations.values()
+        check_id = not isinstance(entity.fields[id_field], LLMField) and _is_referenced(
+            self.schema, ename
         )
         seen_ids: set[Any] = set()
         for _ in range(entity.count):
