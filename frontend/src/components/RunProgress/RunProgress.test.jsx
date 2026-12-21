@@ -326,4 +326,58 @@ describe("RunProgress", () => {
     expect(screen.getByText(/an unexpected hydraulic pressure warning/)).toBeInTheDocument();
     expect(screen.getByText(/1 field reuse a phrase across rows/i)).toBeInTheDocument();
   });
+
+  async function completeWithDiversity(diversity) {
+    getRun.mockResolvedValue(RUNNING_RUN);
+    const stream = wireStream();
+    render(<RunProgress runId="run-1" entityOrder={ENTITY_ORDER} onReset={vi.fn()} />);
+    await waitFor(() => expect(stream.hasHandler()).toBe(true));
+
+    stream.emit({
+      event_type: "run_completed",
+      payload: {
+        run_id: "run-1",
+        status: "completed",
+        summary: {
+          output_dir: "/out",
+          rows_requested: { email: 12 },
+          rows_delivered: { email: 12 },
+          total_rows: 12,
+          total_requested: 12,
+          failure_count: 0,
+          discard_count: 0,
+          discards_by_check: {},
+          diversity,
+        },
+        error: null,
+      },
+    });
+  }
+
+  const EMAIL_BODY = {
+    entity: "email",
+    field: "body",
+    mean_similarity: 0.47,
+    median_similarity: 0.48,
+    count: 12,
+    low_diversity: false,
+    repeated_phrases: [],
+  };
+
+  it("shows an invented name that many rows share, with how many", async () => {
+    await completeWithDiversity([
+      { ...EMAIL_BODY, recurring_names: [{ name: "Meridian", values: 5 }] },
+    ]);
+
+    expect(await screen.findByText("5/12")).toBeInTheDocument();
+    expect(screen.getByText("Meridian")).toBeInTheDocument();
+    expect(screen.getByText(/1 field reuse an invented name across rows/i)).toBeInTheDocument();
+  });
+
+  it("shows nothing about names when none recurs", async () => {
+    await completeWithDiversity([{ ...EMAIL_BODY, recurring_names: [] }]);
+
+    await screen.findByText("email.body");
+    expect(screen.queryByText(/invented name/i)).not.toBeInTheDocument();
+  });
 });

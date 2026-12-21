@@ -711,6 +711,8 @@ class SemanticGenerator:
         field_name: str,
         related_rows: dict[str, dict[str, Any]],
         semaphore: asyncio.Semaphore,
+        *,
+        avoid_names: Sequence[str] = (),
     ) -> str:
         """Generate one ``llm`` field of one row in place and return its value.
 
@@ -721,6 +723,7 @@ class SemanticGenerator:
             field_name: The ``llm`` field to generate.
             related_rows: The row's resolved relation targets (from :meth:`related_rows`).
             semaphore: Caps the calls in flight, shared by everything the run generates.
+            avoid_names: Names other rows already use, which the prompt asks not to reuse.
 
         Raises:
             FieldGenerationError: If every provider and retry is exhausted.
@@ -728,7 +731,7 @@ class SemanticGenerator:
         """
         field_def = self.schema.entities[entity_name].fields[field_name]
         assert isinstance(field_def, LLMField)
-        prompt = build_prompt(field_def, row, related_rows)
+        prompt = build_prompt(field_def, row, related_rows, avoid_names=avoid_names)
         value = await self._generate_field(entity_name, row_index, field_name, prompt, semaphore)
         row[field_name] = value
         return value
@@ -766,6 +769,7 @@ class SemanticGenerator:
         rejected_values: Sequence[str] = (),
         rejection_reason: str | None = None,
         semaphore: asyncio.Semaphore | None = None,
+        avoid_names: Sequence[str] = (),
     ) -> str:
         """Regenerate a single ``llm`` field of one row in place and return its value.
 
@@ -783,6 +787,7 @@ class SemanticGenerator:
             rejected_values: Previously rejected value(s), oldest first, as negative context.
             rejection_reason: Why the most recent attempt was rejected.
             semaphore: Caps the calls in flight across the run; ``None`` applies no shared cap.
+            avoid_names: Names other rows already use, which the prompt asks not to reuse.
 
         Returns:
             The freshly generated value (also written to ``row[field_name]``).
@@ -799,6 +804,7 @@ class SemanticGenerator:
             related_rows,
             rejected_values=rejected_values,
             rejection_reason=rejection_reason,
+            avoid_names=avoid_names,
         )
         temperature = self.config.temperature_for_retry(attempt)
         value = await self._generate_field(

@@ -432,6 +432,7 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
   const diversity = summary.diversity ?? [];
   const lowDiversity = diversity.filter((d) => d.low_diversity);
   const repeatedPhraseFields = diversity.filter((d) => d.repeated_phrases?.length > 0);
+  const recurringNameFields = diversity.filter((d) => d.recurring_names?.length > 0);
   const plausibility = summary.plausibility ?? [];
   // One finding can cover several rows, and a row can appear in several findings.
   const flaggedRowCount = new Set(
@@ -558,9 +559,29 @@ function SummaryBody({ summary, entityOrder, cancelled }) {
                     ))}
                   </ul>
                 )}
+                {d.recurring_names?.length > 0 && (
+                  <ul className="mt-1 flex flex-col gap-0.5 border-l-2 border-warning pl-2">
+                    {d.recurring_names.map((n) => (
+                      <li key={n.name} className="text-caption text-ink-secondary">
+                        <span className="font-mono tabular-nums text-warning">
+                          {n.values}/{d.count}
+                        </span>{" "}
+                        <span className="font-mono text-code text-ink-primary">{n.name}</span>{" "}
+                        invented name
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ul>
+          {recurringNameFields.length > 0 && (
+            <p className="mt-1.5 text-caption text-warning">
+              {recurringNameFields.length} field
+              {recurringNameFields.length === 1 ? "" : "s"} reuse an invented name across rows —
+              the model was told to avoid names already used, and still repeats some.
+            </p>
+          )}
           {repeatedPhraseFields.length > 0 && (
             <p className="mt-1.5 text-caption text-warning">
               {repeatedPhraseFields.length} field

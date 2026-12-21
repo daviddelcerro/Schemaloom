@@ -31,6 +31,7 @@ def build_prompt(
     *,
     rejected_values: Sequence[str] = (),
     rejection_reason: str | None = None,
+    avoid_names: Sequence[str] = (),
 ) -> str:
     """Interpolate a row's context values into an ``llm`` field's prompt template.
 
@@ -43,10 +44,12 @@ def build_prompt(
             context on the regeneration path. Empty leaves the baseline prompt untouched.
         rejection_reason: Why the most recent attempt was rejected. Ignored when
             ``rejected_values`` is empty.
+        avoid_names: Names that other rows of the batch already use. Empty leaves the
+            prompt untouched.
 
     Returns:
         The template with placeholders replaced, plus a negative-context block when
-        ``rejected_values`` is supplied.
+        ``rejected_values`` is supplied and a block naming ``avoid_names`` when given.
 
     Raises:
         PromptContextError: If a referenced value is absent or still ``None``.
@@ -56,6 +59,8 @@ def build_prompt(
         value = _resolve(ref, row, related_rows)
         prompt = prompt.replace("{" + ref.raw + "}", _render(value))
     prompt += _condition_context(field_def, row)
+    if avoid_names:
+        prompt += _avoid_context(avoid_names)
     if rejected_values:
         prompt += _negative_context(rejected_values, rejection_reason)
     return prompt
@@ -65,7 +70,8 @@ def _render(value: Any) -> str:
     """Return ``value`` as prompt text, naming the weekday of a date.
 
     Models write weekdays freely but compute them badly from a bare date ("Wednesday,
-    January 15" for a Monday). Given one, they can count from it.
+    January 15" for a Monday). Given one, they can count from it. Naming the calendar quarter
+    the same way did not help: over 8 seeds of 12 emails it changed nothing measurable.
     """
     if isinstance(value, date):  # datetime included
         return f"{value} ({_WEEKDAYS[value.weekday()]})"
@@ -90,6 +96,21 @@ def _condition_context(field_def: LLMField, row: dict[str, Any]) -> str:
         f"\n\nThis field applies to this row because its {condition.field} is "
         f"{row.get(condition.field)!r}. Write text consistent with that; do not describe "
         "the row as being in any other state."
+    )
+
+
+def _avoid_context(names: Sequence[str]) -> str:
+    """Name what other rows of the batch already invented, so that this one picks others.
+
+    Each row is written without seeing the others, so a model falls back on its favourite
+    names. Only the names it invents are listed: the ones the prompt itself supplies are
+    never in ``names``, and the sentence says they stay as given.
+    """
+    return (
+        "\n\nOther texts in this dataset already use these invented names: "
+        + ", ".join(names)
+        + ". Do not reuse them for any person, project or company you invent here; choose "
+        "different ones. Names given above stay as they are."
     )
 
 

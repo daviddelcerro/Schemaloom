@@ -203,11 +203,70 @@ def test_happy_path_delivers_all_rows_and_reports_diversity(tmp_path: Path) -> N
     users_by_id = {u["user_id"]: u for u in user_rows}
     for post in post_rows:
         author = users_by_id[post["author"]]
-        assert post["body"] == f"{post['post_id']} posted by {author['full_name']}."
+        assert post["body"].startswith(f"{post['post_id']} posted by {author['full_name']}.")
 
     # Diversity is always reported, even though nothing was rejected.
     assert any(m.entity == "post" and m.field == "body" for m in summary.diversity)
     assert "delivered" in summary.format_summary()
+
+
+class _FavouriteNamesProvider:
+    """Writes every body about the same invented people, and records each prompt it gets."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    async def generate(self, prompt: str, *, model: str, **kwargs: Any) -> str:
+        self.prompts.append(prompt)
+        base = prompt.split("\n\nOther texts", 1)[0]
+        return f"{base} Then ask Priya about Atlas."
+
+
+def test_names_other_rows_invented_are_kept_out_of_later_prompts(tmp_path: Path) -> None:
+    provider = _FavouriteNamesProvider()
+
+    summary = generate_dataset(
+        _write_schema(tmp_path),
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(),
+        provider=provider,
+        batch_size=2,
+        **_curation_kwargs(_HashEmbeddingModel()),
+    )
+
+    marker = "already use these invented names: "
+    assert summary.discard_count == 0
+    # Nothing is known while the first batch is written; every later row is told.
+    assert not any(marker in prompt for prompt in provider.prompts[:2])
+    for prompt in provider.prompts[2:]:
+        listed = prompt.split(marker, 1)[1].split(". Do not reuse", 1)[0]
+        assert listed == "Atlas, Priya"
+    # The same recurrence is in the summary, so the user sees what the prompts were told.
+    body = next(m for m in summary.diversity if m.entity == "post" and m.field == "body")
+    assert {n.name for n in body.recurring_names} == {"Atlas", "Priya"}
+
+
+def test_the_name_a_row_is_about_is_never_listed_as_one_to_avoid(tmp_path: Path) -> None:
+    provider = _FavouriteNamesProvider()
+
+    generate_dataset(
+        _write_schema(tmp_path),
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(),
+        provider=provider,
+        batch_size=2,
+        **_curation_kwargs(_HashEmbeddingModel()),
+    )
+
+    marker = "already use these invented names: "
+    for prompt in provider.prompts:
+        if marker not in prompt:
+            continue
+        author = prompt.split(" posted by ", 1)[1].split(".", 1)[0]
+        listed = prompt.split(marker, 1)[1].split(". Do not reuse", 1)[0].split(", ")
+        assert not set(author.split()) & set(listed)
 
 
 def test_validation_failures_discard_rows_and_are_reported(tmp_path: Path) -> None:
