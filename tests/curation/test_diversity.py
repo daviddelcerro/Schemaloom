@@ -147,6 +147,30 @@ def test_a_clause_repeated_inside_one_value_is_not_batch_repetition() -> None:
     assert not _phrase_analyzer().analyze("e", "f", texts).repetitive
 
 
+_EMAILS = [
+    "Hi Ana, please ask Priya about Atlas before Friday.",
+    "Hi Luis, Priya will send the Atlas numbers on Monday.",
+    "Hi Marta, Priya and Marcus own the Atlas rollout.",
+    "Hi Pedro, the budget is approved and nothing else changes.",
+]
+
+
+def test_a_name_the_model_keeps_inventing_is_reported_with_how_many_values_use_it() -> None:
+    metrics = _phrase_analyzer().analyze(
+        "email", "body", _EMAILS, structural_values=["Ana", "Luis", "Marta", "Pedro"]
+    )
+
+    assert [(n.name, n.values) for n in metrics.recurring_names] == [("Atlas", 3), ("Priya", 3)]
+
+
+def test_a_name_the_rows_own_data_carries_is_not_reported() -> None:
+    metrics = _phrase_analyzer().analyze(
+        "email", "body", _EMAILS, structural_values=["Priya Raman", "Atlas"]
+    )
+
+    assert metrics.recurring_names == ()
+
+
 def test_invalid_phrase_settings_are_rejected() -> None:
     for kwargs in ({"phrase_length": 1}, {"repetition_ratio": 1.5}):
         try:

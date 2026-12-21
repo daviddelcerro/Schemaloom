@@ -30,6 +30,7 @@ from ._events import noop_emitter as _noop_emitter
 from .curation.consistency import ConsistencyChecker, RuleConsistencyChecker
 from .curation.dedup import METHOD_LEXICAL, EmbeddingModel, SemanticDeduplicator
 from .curation.diversity import DiversityAnalyzer, DiversityMetrics
+from .curation.names import NameTally, known_words
 from .curation.plausibility import (
     LLMPlausibilityChecker,
     PlausibilityChecker,
@@ -365,6 +366,10 @@ class GenerationSummary:
                     lines.append(
                         f'        repeated in {phrase.values}/{metric.count}: "{phrase.phrase}"'
                     )
+                for recurring in metric.recurring_names:
+                    lines.append(
+                        f"        name in {recurring.values}/{metric.count}: {recurring.name}"
+                    )
         if flagged:
             lines.append(f"  {len(flagged)} low-diversity batch(es) flagged for review")
         repetitive = [m for m in self.diversity if m.repetitive]
@@ -401,6 +406,9 @@ class _RowState:
     embeddings: dict[str, Any] = field(default_factory=dict)
     skipped: set[str] = field(default_factory=set)
     discard: Optional[DiscardRecord] = None
+    # The invented names each accepted field added to the run's tally, to take back if the
+    # row is discarded.
+    counted: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -770,6 +778,26 @@ class _Curator:
     semaphore: asyncio.Semaphore
     stats: _CurationStats
     progress: ProgressEmitter = _noop_emitter
+    # Names already used by the accepted values of each field, kept for the whole run so that
+    # the next batch also hears about what the last one invented.
+    names: dict[tuple[str, str], NameTally] = field(default_factory=dict)
+
+    def _own_words(self, entity_name: str, state: _RowState) -> set[str]:
+        """Return the words the schema gave a row: its structural values and its relations'.
+
+        The prompt may need them (the sender's name) and they are not inventions, so they are
+        neither counted as invented nor listed as names to avoid. The row's ``llm`` fields are
+        left out, since what the model wrote is exactly what is being looked at.
+        """
+        written = set(_llm_field_order(self.schema, entity_name))
+        values = [v for name, v in state.row.items() if name not in written]
+        values += [v for row in state.related.values() for v in row.values()]
+        return known_words(v for v in values if v is not None)
+
+    def _avoid_names(self, entity_name: str, state: _RowState, field_name: str) -> list[str]:
+        """Return the invented names that other accepted values already use."""
+        tally = self.names.get((entity_name, field_name))
+        return [] if tally is None else tally.in_use(known=self._own_words(entity_name, state))
 
     async def run_batch(
         self,
@@ -877,7 +905,13 @@ class _Curator:
         """
         row, row_id = state.row, self._row_id(entity_name, state)
         value = await self.semantic_gen.generate_field(
-            entity_name, state.index, row, field_name, state.related, self.semaphore
+            entity_name,
+            state.index,
+            row,
+            field_name,
+            state.related,
+            self.semaphore,
+            avoid_names=self._avoid_names(entity_name, state, field_name),
         )
         # Rejected values so far, oldest first, fed back into each regeneration.
         rejected_values: list[str] = []
@@ -891,6 +925,10 @@ class _Curator:
             )
             if not check:
                 self.deduplicator.register(entity_name, field_name, embedding, value)
+                tally = self.names.setdefault((entity_name, field_name), NameTally())
+                state.counted[field_name] = tally.add(
+                    value, known=self._own_words(entity_name, state)
+                )
                 state.embeddings[field_name] = embedding
                 return
             if attempt == self.max_retries:
@@ -920,6 +958,7 @@ class _Curator:
                     rejected_values=rejected_values,
                     rejection_reason=reason,
                     semaphore=self.semaphore,
+                    avoid_names=self._avoid_names(entity_name, state, field_name),
                 )
             except FieldGenerationError:
                 # Every provider already spent its own retries on this, and the value has not
@@ -977,6 +1016,7 @@ class _Curator:
         """Record and report a discarded row, releasing the values it had accepted."""
         for field_name, embedding in state.embeddings.items():
             self.deduplicator.unregister(entity_name, field_name, embedding, state.row[field_name])
+            self.names[(entity_name, field_name)].remove(state.counted[field_name])
         state.discard = DiscardRecord(
             entity=entity_name,
             row_id=self._row_id(entity_name, state),

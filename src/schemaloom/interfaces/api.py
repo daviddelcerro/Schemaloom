@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..exporters.ddl import schema_ddl
+from .. import __version__
 from ..generators.endpoint import (
     API_BASE_ENV_VARS,
     DEFAULT_MODEL,
@@ -44,6 +45,7 @@ from .cli import Dialect, OutputFormat, Provider
 
 app = FastAPI(
     title="Schemaloom",
+    version=__version__,
     summary="Start, observe, and cancel synthetic-dataset generation runs.",
 )
 
@@ -494,8 +496,10 @@ async def list_run_files(run_id: str) -> dict[str, Any]:
     return {"run_status": run.status.value, "files": files}
 
 
-# GET streams the file; HEAD lets a client probe existence before downloading.
-@app.api_route("/runs/{run_id}/files/{filename}", methods=["GET", "HEAD"])
+# GET streams the file; HEAD lets a client probe existence before downloading. HEAD is kept out of
+# the OpenAPI document because it would share GET's operation ID, which FastAPI warns about.
+@app.get("/runs/{run_id}/files/{filename}")
+@app.head("/runs/{run_id}/files/{filename}", include_in_schema=False)
 async def download_run_file(run_id: str, filename: str) -> FileResponse:
     """Stream one of a run's output files as a download.
 

@@ -36,6 +36,7 @@ from .dedup import (
     similarity_method,
 )
 from .lexical import LEXICAL_DIVERSITY_THRESHOLD
+from .names import RecurringName, recurring_names
 
 _DEFAULT_THRESHOLD = 0.85
 _DEFAULT_PHRASE_LENGTH = 5
@@ -74,7 +75,10 @@ class DiversityMetrics:
         low_diversity: True when ``mean_similarity`` exceeds ``threshold``.
         repeated_phrases: Literal n-grams shared by enough values to report, most shared
             first. Empty when nothing repeats.
-        repetition_minimum: How many values had to share a phrase for it to be reported.
+        repetition_minimum: How many values had to share a phrase, or a name, for it to be
+            reported.
+        recurring_names: Invented names shared by enough values to report, most shared first.
+            Empty when no name recurs.
     """
 
     entity: str
@@ -86,6 +90,7 @@ class DiversityMetrics:
     low_diversity: bool
     repeated_phrases: tuple[RepeatedPhrase, ...] = ()
     repetition_minimum: int = 0
+    recurring_names: tuple[RecurringName, ...] = ()
 
     @property
     def repetitive(self) -> bool:
@@ -179,7 +184,10 @@ class DiversityAnalyzer:
             )
 
         minimum = max(2, math.ceil(count * self.repetition_ratio))
+        # Read twice below, and a generator would be spent by the first.
+        structural_values = list(structural_values)
         phrases = self._repeated_phrases(values, structural_values, minimum)
+        names = recurring_names(values, structural_values, minimum=minimum)
         if embeddings is None:
             matrix = np.asarray(self._model.encode(values), dtype=np.float64)
             unit = np.vstack([_normalize(row) for row in matrix])
@@ -200,6 +208,7 @@ class DiversityAnalyzer:
             low_diversity=mean > self.threshold,
             repeated_phrases=phrases,
             repetition_minimum=minimum,
+            recurring_names=names,
         )
 
     def _repeated_phrases(

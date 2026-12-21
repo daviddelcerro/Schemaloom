@@ -55,6 +55,17 @@ describe("RunConfigForm", () => {
     await waitFor(() => expect(onRunStarted).toHaveBeenCalledWith(created));
   });
 
+  it("releases the start button once the run has been created", async () => {
+    createRun.mockResolvedValue({ id: "run-0", status: "pending", config: { rows: {} } });
+    render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /start run/i }));
+
+    // The form stays mounted under the run's progress, so it must not keep "Starting run…".
+    const button = await screen.findByRole("button", { name: /^start run$/i });
+    expect(button).toBeEnabled();
+  });
+
   it("blocks submit and does not call the API on an invalid row count", () => {
     render(<RunConfigForm report={REPORT} schemaContent={SCHEMA_CONTENT} onRunStarted={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("person"), { target: { value: "0" } });
