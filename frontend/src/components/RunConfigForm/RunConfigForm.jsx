@@ -151,6 +151,8 @@ export default function RunConfigForm({ report, schemaContent, onRunStarted }) {
       onRunStarted(run);
     } catch (err) {
       setSubmitError(err.message || "Could not start the run.");
+    } finally {
+      // The form stays mounted under the run's progress, so success must release the button too.
       setSubmitting(false);
     }
   }
