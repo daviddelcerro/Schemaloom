@@ -269,6 +269,33 @@ def test_the_name_a_row_is_about_is_never_listed_as_one_to_avoid(tmp_path: Path)
         assert not set(author.split()) & set(listed)
 
 
+def test_a_name_in_the_prompt_template_is_never_listed_as_one_to_avoid(tmp_path: Path) -> None:
+    provider = _FavouriteNamesProvider()
+    schema_path = _write_schema(tmp_path)
+    text = schema_path.read_text(encoding="utf-8")
+    assert "posted by {author.full_name}." in text
+    schema_path.write_text(
+        text.replace("posted by {author.full_name}.", "posted by {author.full_name}. Name Atlas."),
+        encoding="utf-8",
+    )
+
+    summary = generate_dataset(
+        schema_path,
+        tmp_path / "out",
+        seed=_SEED,
+        provider_config=_config(),
+        provider=provider,
+        batch_size=2,
+        **_curation_kwargs(_HashEmbeddingModel()),
+    )
+
+    marker = "already use these invented names: "
+    listed = [p.split(marker, 1)[1].split(". Do not")[0] for p in provider.prompts if marker in p]
+    assert listed and set(listed) == {"Priya"}
+    body = next(m for m in summary.diversity if m.entity == "post" and m.field == "body")
+    assert [n.name for n in body.recurring_names] == ["Priya"]
+
+
 def test_validation_failures_discard_rows_and_are_reported(tmp_path: Path) -> None:
     schema_path = _write_schema(tmp_path)
     out_dir = tmp_path / "out"

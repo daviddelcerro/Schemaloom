@@ -218,3 +218,17 @@ def test_given_embeddings_replace_encoding_and_give_the_same_metrics() -> None:
     metrics = analyzer.analyze("post", "body", values, embeddings=unit)
     assert metrics.mean_similarity == pytest.approx(expected.mean_similarity)
     assert metrics.median_similarity == pytest.approx(expected.median_similarity)
+
+
+def test_a_name_from_the_prompt_is_not_reported_but_a_phrase_still_is() -> None:
+    values = [
+        "We told Northwind and Priya that the order is late again today.",
+        "Sadly Northwind and Priya heard that the order is late again.",
+    ]
+
+    metrics = _phrase_analyzer().analyze(
+        "post", "body", values, prompt="Write to Northwind about the order that is late."
+    )
+
+    assert [n.name for n in metrics.recurring_names] == ["Priya"]
+    assert metrics.repeated_phrases

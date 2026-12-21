@@ -96,3 +96,30 @@ def test_a_tally_does_not_count_the_words_a_row_was_given() -> None:
 
     assert counted == {"Marcus"}
     assert tally.in_use() == ["Marcus"]
+
+
+_GERMAN = [
+    "Sehr geehrte Frau Weber, leider ist die Rechnung für den Kunden noch offen und der Vertrag fehlt.",
+    "Hallo, bitte prüfen Sie die Rechnung, denn der Kunde wartet auf den Vertrag und die Lieferung.",
+    "Guten Tag, wir haben die Rechnung erhalten, aber der Vertrag und die Lieferung sind falsch.",
+]
+
+
+def test_german_nouns_are_not_names() -> None:
+    # Every noun has a capital there, so names cannot be told from other nouns.
+    assert recurring_names(_GERMAN) == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Yesterday I asked Priya to die on that hill with Marcus, in jest.",
+        "Ayer hablé con Priya sobre el informe de las ventas y el plan de Marcus.",
+        "Hier, j'ai parlé avec Priya du rapport et du plan de Marcus.",
+        "Ontem falei com Priya sobre o relatório das vendas e o plano de Marcus.",
+        "Gisteren sprak ik met Priya over het verslag en het plan van Marcus.",
+        "I går talte jeg med Priya om rapporten, og der var en plan fra Marcus.",
+    ],
+)
+def test_other_languages_are_still_read(text: str) -> None:
+    assert proper_names(text) == {"Priya", "Marcus"}

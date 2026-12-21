@@ -732,6 +732,13 @@ def _llm_field_order(schema: Schema, entity_name: str) -> list[str]:
     ]
 
 
+def _prompt_of(schema: Schema, entity_name: str, field_name: str) -> str:
+    """Return the prompt template of an ``llm`` field."""
+    field_def = schema.entities[entity_name].fields[field_name]
+    assert isinstance(field_def, LLMField)
+    return field_def.prompt
+
+
 def _log_check(
     entity_name: str,
     row_id: Any,
@@ -782,22 +789,25 @@ class _Curator:
     # the next batch also hears about what the last one invented.
     names: dict[tuple[str, str], NameTally] = field(default_factory=dict)
 
-    def _own_words(self, entity_name: str, state: _RowState) -> set[str]:
-        """Return the words the schema gave a row: its structural values and its relations'.
+    def _own_words(self, entity_name: str, state: _RowState, field_name: str) -> set[str]:
+        """Return the words the schema gave a value: its row's, its relations' and its prompt's.
 
-        The prompt may need them (the sender's name) and they are not inventions, so they are
+        The text may need them (the sender's name, a company the prompt is about) and they are not inventions, so they are
         neither counted as invented nor listed as names to avoid. The row's ``llm`` fields are
         left out, since what the model wrote is exactly what is being looked at.
         """
         written = set(_llm_field_order(self.schema, entity_name))
         values = [v for name, v in state.row.items() if name not in written]
         values += [v for row in state.related.values() for v in row.values()]
+        values.append(_prompt_of(self.schema, entity_name, field_name))
         return known_words(v for v in values if v is not None)
 
     def _avoid_names(self, entity_name: str, state: _RowState, field_name: str) -> list[str]:
         """Return the invented names that other accepted values already use."""
         tally = self.names.get((entity_name, field_name))
-        return [] if tally is None else tally.in_use(known=self._own_words(entity_name, state))
+        if tally is None:
+            return []
+        return tally.in_use(known=self._own_words(entity_name, state, field_name))
 
     async def run_batch(
         self,
@@ -927,7 +937,7 @@ class _Curator:
                 self.deduplicator.register(entity_name, field_name, embedding, value)
                 tally = self.names.setdefault((entity_name, field_name), NameTally())
                 state.counted[field_name] = tally.add(
-                    value, known=self._own_words(entity_name, state)
+                    value, known=self._own_words(entity_name, state, field_name)
                 )
                 state.embeddings[field_name] = embedding
                 return
@@ -1114,6 +1124,7 @@ def _measure_diversity(
                 field_name,
                 values,
                 structural_values=structural_values,
+                prompt=_prompt_of(schema, entity_name, field_name),
                 **({} if embeddings is None else {"embeddings": embeddings[field_name]}),
             )
         )

@@ -154,6 +154,7 @@ class DiversityAnalyzer:
         values: list[str],
         *,
         structural_values: Iterable[object] = (),
+        prompt: str = "",
         embeddings: Optional[Sequence[np.ndarray]] = None,
     ) -> DiversityMetrics:
         """Compute diversity metrics for one batch (fewer than two values reports zero).
@@ -165,6 +166,9 @@ class DiversityAnalyzer:
             structural_values: Values the rows already carry (their own fields and those of
                 the rows they relate to). Any phrase built from these words is the schema
                 being honoured, not the model repeating itself, so it is not reported.
+            prompt: The field's prompt template. A name it contains was asked for, not invented,
+                so it is not reported. Its words do not excuse a repeated phrase, because
+                most of them are ordinary ones.
             embeddings: Unit-normalised embeddings of ``values``, in the same order and from
                 this analyzer's model, when the caller already has them. ``None`` computes them.
 
@@ -187,7 +191,7 @@ class DiversityAnalyzer:
         # Read twice below, and a generator would be spent by the first.
         structural_values = list(structural_values)
         phrases = self._repeated_phrases(values, structural_values, minimum)
-        names = recurring_names(values, structural_values, minimum=minimum)
+        names = recurring_names(values, [*structural_values, prompt], minimum=minimum)
         if embeddings is None:
             matrix = np.asarray(self._model.encode(values), dtype=np.float64)
             unit = np.vstack([_normalize(row) for row in matrix])
